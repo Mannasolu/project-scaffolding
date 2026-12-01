@@ -6,6 +6,44 @@ Versions are stamped in `VERSION`. Downstream projects check with
 Each entry names the rule **and the cost that produced it**. A rule without its
 cost gets deleted later by someone who doesn't know why it's there.
 
+## 1.16.2
+
+**Upgrade note: what a project does on receiving this release.** Its next
+closeout rewrites its brief's route B step 1 from
+`docs/planning/handoff-brief-TEMPLATE.md` (`CLOSEOUT-RITUAL.md` step 7). Its
+own texts that hand over a `git push`, `pull`, `fetch`, `ls-remote` or
+`clone` take the bounded form below. Its own pre-push hook now runs inside
+the closeout push's 120 s bound: a hook that runs for minutes reads as a
+timeout. PROJECT-INSTRUCTIONS.md changed, so a claude.ai Project's
+Instructions field is re-pasted; a Claude Code session reads the files live
+and needs no paste.
+
+The form, for every network git step a method text runs or hands over:
+
+    if GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o BatchMode=yes' timeout -k 5 120 git push </dev/null; then echo "push: ok"; else rc=$?; echo "push exit: $rc (124 is a timeout, 137 a kill after it)"; (exit "$rc"); fi
+
+- `CLOSEOUT-RITUAL.md`: the commit pattern's push is in the form, inside the
+  commit's guard, with a paragraph on what each part does.
+- `PROJECT-INSTRUCTIONS.md`, "Claude Code sessions": one bounded pull line
+  for an opening blocked behind upstream, which the hook's verdict points to.
+- `docs/planning/handoff-brief-TEMPLATE.md`: route B step 1's pull in the
+  form; its exit code is kept, not flattened to 1.
+- `.claude/hooks/session-start`: the fetch gains the kill and leaves the
+  terminal; its two verdicts no longer hand over an unbounded pull.
+- `bin/scaffold-init`: its fetch and its `ls-remote` in the form.
+- `bin/scaffold-docset-check` rule 5, run by the pre-push hook and the
+  version-check workflow: a method text that runs or hands over a network
+  git command without the bound prefix and `</dev/null` is refused. The
+  prefix passes only at a closed set of written command starts, which the
+  refusal prints; every other form is refused by contract, so a correct but
+  unlisted form is rewritten into a listed one.
+  *Cost: the ritual's `&& git push` was unbounded, in every project's
+  closeout; downstream sessions wrote the push by hand, and one form lost the
+  exit code. The method's own rule (a network step is bounded, off the
+  terminal, and proven by a run that hits the bound) was broken by five of
+  its own commands. Proven on a live machine: the ritual's line against a
+  listener that never answers printed `push exit: 124` after 120.007 s.*
+
 ## 1.16.1
 
 **Upgrade note: 1.16.0 was never published, so this is the first release a

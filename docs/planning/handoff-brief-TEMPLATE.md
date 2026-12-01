@@ -66,7 +66,7 @@ answered, from the transcript.
 
 **1.** Print the three profiles and their digest:
 
-    cd ~/[project] && { timeout 120 git pull || { echo "pull exit: $? (124 is a timeout) -- stopped"; false; }; } && cat PROJECT-INSTRUCTIONS.md OPERATOR-PROFILE.md PROJECT-PROFILE.md && printf '\ninstructions-digest: %s\n' "$(cat PROJECT-INSTRUCTIONS.md OPERATOR-PROFILE.md PROJECT-PROFILE.md | sha256sum | cut -d' ' -f1)"
+    cd ~/[project] && if GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o BatchMode=yes' timeout -k 5 120 git pull </dev/null; then cat PROJECT-INSTRUCTIONS.md OPERATOR-PROFILE.md PROJECT-PROFILE.md && printf '\ninstructions-digest: %s\n' "$(cat PROJECT-INSTRUCTIONS.md OPERATOR-PROFILE.md PROJECT-PROFILE.md | sha256sum | cut -d' ' -f1)"; else rc=$?; echo "pull exit: $rc (124 is a timeout, 137 a kill after it) -- stopped"; (exit "$rc"); fi
 
 **2.** Paste that output into the **Instructions field**, replacing what is
 there.

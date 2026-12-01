@@ -98,8 +98,8 @@ git status -sb | head -1
 git log --oneline -1
 
 echo "== fetch"
-timeout 60 git fetch --quiet; fetch=$?
-echo "fetch exit: ${fetch} (124 is a timeout)"
+GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o BatchMode=yes' timeout -k 5 60 git fetch --quiet </dev/null; fetch=$?
+echo "fetch exit: ${fetch} (124 is a timeout, 137 a kill after it)"
 behind=$(git rev-list --count HEAD..@{u} 2>&1); echo "behind upstream: ${behind}"
 
 m=""; why=""
@@ -121,8 +121,8 @@ case "$MODE" in
 esac
 
 if   [ "$MODE" = bad ] || [ -z "$MODE" ]; then v="blocked: no reader configured -- register the hook with --reader <path> or --no-reader in .claude/settings.json"
-elif [ "$fetch" -ne 0 ];  then v="blocked: git fetch exit ${fetch}"
-elif [ "$behind" != 0 ];  then v="blocked: behind upstream (${behind}) -- run git pull in your terminal"
+elif [ "$fetch" -ne 0 ];  then v="blocked: fetch exit ${fetch}"
+elif [ "$behind" != 0 ];  then v="blocked: behind upstream (${behind}) -- pull in your terminal with the line in PROJECT-INSTRUCTIONS.md, Claude Code sessions"
 elif [ -n "$why" ];       then v="blocked: reader exit ${m} -- ${why}"
 elif [ "$MODE" = none ];  then v="open: no reader"
 else                           v="open: reader exit ${m}"

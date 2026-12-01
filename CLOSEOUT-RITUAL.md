@@ -141,8 +141,17 @@ bin/scaffold-doc-check && git commit -m "session NNN: short description"
 git log -1 --format=%h   # stamp the brief with this
 
 git add docs/planning/handoff-brief.md
-bin/scaffold-brief-check && git commit -m "session NNN: handoff brief" && git push
+bin/scaffold-brief-check && git commit -m "session NNN: handoff brief" && if GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o BatchMode=yes' timeout -k 5 120 git push </dev/null; then echo "push: ok"; else rc=$?; echo "push exit: $rc (124 is a timeout, 137 a kill after it)"; (exit "$rc"); fi
 ```
+
+**The push is a network step.** It is bounded (`timeout -k 5 120`) and
+taken off the terminal (`</dev/null`, `GIT_TERMINAL_PROMPT=0`,
+`BatchMode=yes`), so a credential or host-key prompt fails at once
+instead of holding the terminal. `push: ok` is the success line; `push
+exit: N` carries git's code, 124 for a timeout, 137 for a kill after
+it. The project's own pre-push hook runs inside the bound, so a hook
+that runs for minutes reads as a timeout. Hand the push over in this
+form, whole.
 
 ## The required last step: re-paste the Instructions field
 

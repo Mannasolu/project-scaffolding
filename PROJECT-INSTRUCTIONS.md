@@ -205,6 +205,12 @@ blocked. Judge the report before any work. The brief's "Opening the next
 chat" block is for a claude.ai chat (its route B); do not run it in Claude
 Code.
 
+**When the opening is blocked behind upstream,** bring the repo
+current in your terminal, from the repo's directory, then `/exit` and
+open the session again:
+
+    if GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o BatchMode=yes' timeout -k 5 120 git pull </dev/null; then echo "pull: ok"; else rc=$?; echo "pull exit: $rc (124 is a timeout, 137 a kill after it)"; (exit "$rc"); fi
+
 **The session is opened by `bin/scaffold-launch`.** It probes the
 project's model order, opens the session on the first available model
 and writes a record under the state directory the opening gate owns:
