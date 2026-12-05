@@ -129,6 +129,24 @@ several specific corrections usually collapse into one general principle.
    written. *Cost: a closeout named its own next session, then added that
    another project would serve the objective better; the same brief was read
    two ways in two chats.*
+
+   **What is next is handed over as the commands and text themselves.**
+   Every entry in the order of work, and route A of the brief's opening
+   block, ends with the step: a line of its own that names the machine
+   and says where the command runs (the template's "In your terminal:",
+   with the machine added), that session's launch command, then the
+   line "Type `start`" and, under it in a block of its own, the exact
+   text to type after `start`, if any. Where the session is a claude.ai
+   chat, the step is route B's: its commands and the first message to
+   paste, as the template has them. The closeout's closing message ends
+   with the same step for the next session, and nothing follows it. In
+   a claude.ai session that message is one of its own, sent after the
+   operator reports step 8's paste done: the re-paste stays the last
+   thing this session asks for, and the next session's step is the
+   first thing of the next. A description is not a step: "carry the
+   letter" or "open from the brief's block" names no command.
+   *Cost: an order of work gave two steps as descriptions; neither
+   named a command, and the operator was misdirected by both.*
 8. **Last, for a claude.ai session: re-paste the Instructions field.**
    Required, not an open item -- see below. A Claude Code session has no
    field; its closeout says so in one line.

@@ -6,6 +6,36 @@ Versions are stamped in `VERSION`. Downstream projects check with
 Each entry names the rule **and the cost that produced it**. A rule without its
 cost gets deleted later by someone who doesn't know why it's there.
 
+## 1.16.3
+
+**Upgrade note: what a project does on receiving this release.** Its next
+closeout rewrites its brief's route A from
+`docs/planning/handoff-brief-TEMPLATE.md` (`CLOSEOUT-RITUAL.md` step 7), and
+writes each entry of its order of work, and its closing message, to end with
+the step itself. No tool changed. PROJECT-INSTRUCTIONS.md did not change, so
+this release asks for no extra paste of the Instructions field.
+
+- `CLOSEOUT-RITUAL.md`, step 7: what is next is handed over as the commands
+  and text themselves. Every entry in the order of work, and route A of the
+  brief's opening block, ends with a line that names the machine and says
+  where the command runs, that session's launch command, then "Type
+  `start`" and the exact text to type after it, if any. For a claude.ai
+  session the step is route B's commands and first message. The closing
+  message ends with the same step for the next session; in a claude.ai
+  session it is a message of its own, sent after the operator reports step
+  8's paste done.
+- `docs/planning/handoff-brief-TEMPLATE.md`, route A: the same sentences,
+  the first with its subject named, the explanation first; "In your
+  terminal:", the command and "Type `start`" are its last lines, each on
+  its own.
+  *Cost: an order of work gave two steps as descriptions ("carry the
+  letter", "open from the brief's block"); neither named a command, and the
+  operator was misdirected by both.*
+
+Not in this release: a check. Nothing refuses a brief whose order-of-work
+entry ends without a command; that waits on the fixed form for the order of
+work.
+
 ## 1.16.2
 
 **Upgrade note: what a project does on receiving this release.** Its next
