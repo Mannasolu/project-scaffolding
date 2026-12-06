@@ -57,8 +57,11 @@ method -- those belong in OPERATOR-PROFILE.md, where they follow you between
 projects without bloating the file everyone downstream loads. A rule earns tier 3
 only when the cost that produced it would have been paid by a stranger too.
 
-Also cheap and worth doing here: run `bin/scaffold-update` to see whether the
-method files have moved upstream since the last session.
+Also cheap and worth doing here: run `bin/scaffold-update --check`, which
+applies nothing, to see whether the method files have moved upstream since
+the last session. Apply a sync in your terminal, between sessions: a sync
+that changes the opening's hooks changes the gate under a session that is
+running.
 
 ## Where a correction goes
 

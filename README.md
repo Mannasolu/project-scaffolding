@@ -46,12 +46,13 @@ OPERATOR-PROFILE.md        -- how YOU work. Yours; carry it between projects
 PROJECT-PROFILE.md         -- purpose, subject, domain rules. This project only
 CLOSEOUT-RITUAL.md         -- the end-of-session discipline
 CLAUDE.md                  -- Claude Code's instructions file. Synced
-.claude/hooks/             -- the opening hook and gate. Synced; registered by your own .claude/settings.json
+.claude/hooks/             -- the opening's printer and gate. Synced; registered by your own .claude/settings.json
+.claude/opening.conf       -- what your opening runs: the reader, and one check of your own. Yours; read from HEAD by bin/scaffold-launch
 WORKING-AGREEMENT.md       -- this project's log of corrections
 CHANGELOG.md / VERSION     -- what changed upstream, and which version you're on
 bin/scaffold-update        -- pull newer method files from upstream
 bin/scaffold-file-letter   -- file an inbound letter from a sibling repo's HEAD, checked by hash
-bin/scaffold-launch        -- open a Claude Code session on the first available model of the order, and record it
+bin/scaffold-launch        -- run the opening, then open a Claude Code session on the first available model of the order, and record it
 docs/
   planning/
     master-plan.md         -- what's being built and why

@@ -1,15 +1,22 @@
 #!/usr/bin/env bash
-# Open a Claude Code session in this repo on the strongest available model,
-# and record what was opened and what answered (docs/specs/scaffold-launch.md;
-# ADR-011, ADR-012).
+# Run a repo's opening in your terminal, then open a Claude Code session in
+# it on the strongest available model, and record what was opened and what
+# answered (docs/specs/opening-before-the-session.md, which revises
+# docs/specs/scaffold-launch.md; ADR-011, ADR-012).
 #
-# In order: refuse a tree with uncommitted changes; probe each model in the
-# order with one print-mode turn and classify the answer from its machine
-# fields, never its prose; write a record of what is about to be opened, then
-# open the session on the first available model under a session id chosen
-# here; when the session ends, read its transcript for the models that
-# actually answered and append them to the record. The session log quotes the
-# record.
+# In order: refuse a tree with uncommitted changes; read the hooks'
+# registration and the project's declaration (.claude/opening.conf, from
+# HEAD); run the opening -- the repo's state, a bounded fetch, the reader's
+# sweep, the project's own check, the filing of inbound letters -- and stop
+# unless its verdict is open; probe each model in the order with one
+# print-mode turn and classify the answer from its machine fields, never its
+# prose; save the opening's text and write a record of what is about to be
+# opened, then open the session on the first available model under a session
+# id chosen here; when the session ends, read its transcripts for the models
+# that answered and append them to the record. Inside the session,
+# .claude/hooks/session-start prints the saved opening and
+# .claude/hooks/prompt-gate passes prompts only under this record. The
+# session log quotes the record.
 #
 # Usage: bin/scaffold-launch [--allow-dirty] [--probe-only] [--models <m1,m2,...>] [--probe-timeout <seconds>] [-- <arguments passed to claude>]
 #
@@ -20,30 +27,43 @@
 # Environment:
 #   SCAFFOLD_CLAUDE         the executable for every probe and the launch
 #                           (default: claude, on PATH)
-#   SCAFFOLD_LAUNCH_STATE   (tests only) the record directory; default
-#                           ${XDG_STATE_HOME:-$HOME/.local/state}/scaffolding/launch
-#   CLAUDE_CONFIG_DIR       the transcript is read under
-#                           ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/
+#   XDG_STATE_HOME          the state directory is
+#                           ${XDG_STATE_HOME:-$HOME/.local/state}/scaffolding,
+#                           derived the same way by both hooks
+#   CLAUDE_CONFIG_DIR       the transcripts are read under
+#                           ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/,
+#                           and the user's settings.json beside them
+#   SCAFFOLD_LAUNCH_READER_BOUND  (tests only) the reader's bound in
+#                           seconds, 1 to 999 (default 420)
 #   SCAFFOLD_LAUNCH_HOLD    (tests only) a path; the launcher waits, after the
 #                           record is written, until it exists (30 s at most)
 #
 # Exit codes:
 #   the session's own   the session ran; its code is passed through unchanged
 #   0    --probe-only found an available model, or --help
-#   64   usage, a refused pass-through argument, or run inside a session
-#   65   the tree: not a git repository, git status failed, or not clean
-#        without --allow-dirty
-#   69   jq or setsid is not on PATH
-#   70   could not proceed: the version read failed or hit its bound, no uuid
-#        source, a probe FAILED or COULD NOT READ, the hold hit its bound
-#   73   the record or its pointer could not be written and read back by hash
+#   64   usage, a refused pass-through argument, run inside a session, or a
+#        variable set that could turn the session's hooks off
+#   65   the tree: not a git repository, a repo whose name begins with a
+#        dot, a git read that failed, or not clean without --allow-dirty
+#   69   jq, setsid or timeout is not on PATH, or the boot-time file gives
+#        no boot time
+#   70   could not proceed: the version read failed, hit its bound, or is
+#        below 2.1.295; no uuid source; a probe FAILED or COULD NOT READ;
+#        the hold hit its bound
+#   73   a file under the state directory could not be written, read back
+#        by hash, or removed; or the record could not be ended
 #   75   every model in the order is UNAVAILABLE: the work waits
+#   76   the opening is blocked; nothing probed, nothing launched
+#   77   inbound letters were filed; commit them and run the launcher again
+#   78   the configuration is unusable: the hooks' registration, a settings
+#        file read with it, or .claude/opening.conf at HEAD
 #   124  a probe TIMED OUT
 #   127  the claude executable is not found or not executable
 #   130  interrupted before the launch; nothing launched, no record left
 #
 # No stderr is discarded on a path whose failure has not been seen: a probe
-# that FAILED or COULD NOT READ has its raw output printed under its line.
+# that FAILED or COULD NOT READ has its raw output printed under its line,
+# and every step of the opening prints both its streams.
 # The script names no project, person or machine; it ships to the public
 # export under its leak guard.
 set -uo pipefail
@@ -54,12 +74,21 @@ set -uo pipefail
 # profile's order changes this constant in the same commit.
 DEFAULT_ORDER=fable,opus
 
+# The boot-time file's path is written once, on the next line, and nowhere
+# else in this file: the suite replaces that one literal to choose a file.
+STAT=/proc/stat
+
 # unset means claude; set and empty is an error (exit 127), never a default
 CLAUDE="${SCAFFOLD_CLAUDE-claude}"
-STATE="${SCAFFOLD_LAUNCH_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/scaffolding/launch}"
-CONFIG_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+STATE_ROOT="${XDG_STATE_HOME:-${HOME:-}/.local/state}/scaffolding"
+CONFIG_DIR="${CLAUDE_CONFIG_DIR:-${HOME:-}/.claude}"
 VERSION_BOUND=20
 HOLD_BOUND=30
+FETCH_BOUND=60       # the literal in the fetch line below is what runs
+LETTERS_BOUND=60
+READER_BOUND="${SCAFFOLD_LAUNCH_READER_BOUND:-420}"
+MAX_AGE=28800
+FLOOR="2.1.295"
 
 usage() {
   cat <<'USAGE'
@@ -70,13 +99,15 @@ Usage: bin/scaffold-launch [--allow-dirty] [--probe-only] [--models <m1,m2,...>]
                               (default: the script's DEFAULT_ORDER)
   --probe-timeout <seconds>   the bound on each probe, 1 to 600 (default 60)
   --allow-dirty               open the session although the tree is not clean
-  --probe-only                probe and print the verdicts; write no record,
-                              open no session
+                              (the project's own check then does not run)
+  --probe-only                probe and print the verdicts; run no opening,
+                              write no record, open no session
   --                          everything after it is passed to claude
                               (refused: arguments that resume another
                               session, set the session id, the model or
                               print mode, detach the session, move it to
-                              a worktree, or run no session at all: a
+                              a worktree, start it without the opening's
+                              hooks, or run no session at all: a
                               subcommand, --help, --version. Short options
                               are written apart, one per argument. A
                               refused word is refused wherever it stands;
@@ -85,6 +116,9 @@ Usage: bin/scaffold-launch [--allow-dirty] [--probe-only] [--models <m1,m2,...>]
   --help                      print this and exit 0
 
 Run in your own terminal, from inside the repo whose session is opened.
+The opening runs first: the repo's state, a fetch, the reader's sweep, the
+project's own check and any inbound letters. Exit 76: the opening is
+blocked. Exit 77: letters were filed; commit them and run it again.
 USAGE
 }
 usage_error() { echo "scaffold-launch: $1" >&2; usage >&2; exit 64; }
@@ -107,6 +141,7 @@ oneline() {
 # written as "_", and "-" for an empty value, so the fields never shift.
 field() { local v; v="$(oneline "$1")"; v="${v// /_}"; printf '%s' "${v:--}"; }
 now_stamp() { date +%Y-%m-%dT%H:%M:%S%z; }
+stamp_of() { date -d "@$1" +%Y-%m-%dT%H:%M:%S%z; }
 # now_us: microseconds since the epoch, digits only, whatever the locale's
 # decimal mark.
 now_us() { local t="$EPOCHREALTIME"; printf '%s' "${t//[^0-9]/}"; }
@@ -115,14 +150,23 @@ tenths() { local t=$(( ($1 + 50000) / 100000 )); printf '%d.%d' $(( t / 10 )) $(
 sha_of_text() { printf '%s' "$1" | sha256sum | cut -d' ' -f1; }
 sha_of_file() { sha256sum < "$1" | cut -d' ' -f1; }
 indent() { sed 's/^/      /'; }
+DIGITS_RE='^[1-9][0-9]{0,11}$'
+TAB=$'\t'
+UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 
-# ---- 4.1 step 1: never inside a session -----------------------------------
+# ---- 4.1 step 1: never inside a session, never with the hooks turned off --
 if [ -n "${CLAUDECODE+x}" ]; then
   echo "scaffold-launch runs in your own terminal, not inside a session" >&2
   exit 64
 fi
+for v in CLAUDE_CODE_SIMPLE CLAUDE_CODE_SAFE_MODE; do
+  if [ -n "${!v+x}" ]; then
+    echo "scaffold-launch: $v is set in the environment; the session could run without the opening's hooks. Unset it and run the launcher again" >&2
+    exit 64
+  fi
+done
 
-# ---- 4.1 step 2: arguments ------------------------------------------------
+# ---- arguments ------------------------------------------------------------
 ORDER="$DEFAULT_ORDER"
 PROBE_TIMEOUT=60
 ALLOW_DIRTY=false
@@ -150,13 +194,16 @@ if ! [[ "$PROBE_TIMEOUT" =~ ^[0-9]{1,3}$ ]] || [ "$((10#$PROBE_TIMEOUT))" -lt 1 
   usage_error "--probe-timeout: '$PROBE_TIMEOUT' is not an integer from 1 to 600"
 fi
 PROBE_TIMEOUT="$((10#$PROBE_TIMEOUT))"
+if ! [[ "$READER_BOUND" =~ ^[1-9][0-9]{0,2}$ ]]; then
+  usage_error "SCAFFOLD_LAUNCH_READER_BOUND: '$READER_BOUND' is not an integer from 1 to 999"
+fi
 IFS=, read -r -a MODELS <<< "$ORDER"
 # Refused after --: another session's id (the transcript would not be this
 # launch's), what the launcher sets itself, a session that would not run
-# under this process in this terminal, and a worktree (the transcript's
-# directory would be another's). From the 2.1.319 help text, read again on
-# 2.1.330 (--tmux and --environment joined, and the four flags that print
-# and exit); a later version's new flags of these kinds join the list.
+# under this process in this terminal, a worktree (the transcript's
+# directory would be another's), and anything that can start a session
+# with a record and no gate. From the 2.1.319 help text, read again on
+# 2.1.330; a later version's new flags of these kinds join the list.
 # The list is matched on whole arguments wherever they stand, so a value
 # that equals a refused word is refused too; a single dash with more than
 # one character after it (-vh, -rNAME) is refused because it can hide any of
@@ -166,7 +213,7 @@ IFS=, read -r -a MODELS <<< "$ORDER"
 # with it: whether the CLI accepts unique prefixes is unread. A refused word
 # that is really another option's value is given as --option=value, which
 # is matched on the option's name alone; a number (-5) is not a cluster.
-REFUSED_LONG=(--resume --continue --fork-session --from-pr --teleport --session-id --model --print --bg --background --desktop --cloud --environment --help --version --worktree --tmux)
+REFUSED_LONG=(--resume --continue --fork-session --from-pr --teleport --session-id --model --print --bg --background --desktop --cloud --environment --help --version --worktree --tmux --bare --safe-mode --restricted --setting-sources --settings --init-only)
 for a in "${PASS[@]}"; do
   case "$a" in
     -[0-9]*) ;;
@@ -193,16 +240,30 @@ for a in "${PASS[@]}"; do
       usage_error "refused after --: $a (no session would run, and a record would describe nothing)" ;;
     -w|--worktree|--tmux)
       usage_error "refused after --: $a (the session's directory would be the worktree)" ;;
+    --bare|--safe-mode|--restricted|--setting-sources|--settings|--init-only)
+      usage_error "refused after --: $a (the session could run without the opening's hooks)" ;;
   esac
 done
 
-# ---- 4.1 steps 3 and 4: what every probe needs ----------------------------
+# ---- what every probe and the gate need -----------------------------------
 for dep in jq setsid timeout; do
   if ! command -v "$dep" > /dev/null; then
     echo "scaffold-launch: $dep is not on PATH; every probe needs it" >&2
     exit 69
   fi
 done
+# The gate refuses every prompt where the boot-time file gives no boot
+# time, so the launcher refuses first (4.5 rule 6).
+BTIME=""; nb=0
+if [ -f "$STAT" ] && [ -r "$STAT" ]; then
+  while IFS= read -r l || [ -n "$l" ]; do
+    case "$l" in "btime "*) nb=$((nb + 1)); BTIME="${l#btime }" ;; esac
+  done < "$STAT"
+fi
+if [ "$nb" -ne 1 ] || ! [[ "$BTIME" =~ $DIGITS_RE ]]; then
+  echo "scaffold-launch: $STAT gives no boot time (one line 'btime <digits>'); the gate would refuse every prompt" >&2
+  exit 69
+fi
 # The executable is resolved once, here, to an absolute path: what is checked
 # is what runs, whatever directory the launcher moves to and whatever a
 # relative PATH entry would find there. A name that resolves to no file (a
@@ -215,15 +276,25 @@ case "$RESOLVED" in
      exit 127 ;;
 esac
 CLAUDE="$RESOLVED"
-# The two directories too, before the cd to the top level. The configuration
-# directory is the session's as well as the launcher's, so the absolute form
-# is exported: the session writes its transcript where the launcher reads it.
-case "$STATE" in /*) ;; *) STATE="$PWD/$STATE" ;; esac
+# The two directories too, before the cd to the top level. Both are the
+# session's as well as the launcher's, so an absolute form is exported: the
+# session writes its transcript, and the hooks read the state directory,
+# where the launcher does.
+case "$STATE_ROOT" in
+  /*) ;;
+  *) STATE_ROOT="$PWD/$STATE_ROOT"; export XDG_STATE_HOME="${STATE_ROOT%/scaffolding}" ;;
+esac
+STATE="$STATE_ROOT/launch"
 case "$CONFIG_DIR" in /*) ;; *) CONFIG_DIR="$PWD/$CONFIG_DIR"; export CLAUDE_CONFIG_DIR="$CONFIG_DIR" ;; esac
 
 # ---- the scratch directory and the handler, before anything that waits -----
 SCRATCH="$(mktemp -d)" || { echo "scaffold-launch: no scratch directory" >&2; exit 70; }
-trap 'rm -rf "${SCRATCH:?}"' EXIT
+PROBE_REC=""
+on_exit() {
+  [ -n "$PROBE_REC" ] && rm -f -- "$PROBE_REC"
+  rm -rf "${SCRATCH:?}"
+}
+trap on_exit EXIT
 
 PROBE_PID=""
 PROBING=false
@@ -232,33 +303,58 @@ VERSION_PID=""
 PROBE_MODEL=""
 REC=""
 REC_TMP=""
-# The handler before the launch, armed from here until 4.3 step 3 replaces
-# it. While a probe's pid is set it ends the probe: the probe is in its own
-# session (setsid), so a terminal's Ctrl-C never reaches it by itself. With
-# no pid set it ends a version read still running and removes whatever 4.3
-# step 2 has written. A signal between a probe's start and the assignment of
-# its pid finds the pid in $!, and only when $! has changed since before the
-# probe: a $! that still names the previous job is not this probe.
+OPENING_FILE=""
+OPENING_TMP=""
+STEP=""          # the opening's running step, by name
+STEP_PID=""
+STEP_GROUP=false # true when the step is in its own process group (setsid)
+STEPPING=false
+HELD=false       # an interrupt that arrived while the filing tool ran
+COMMIT_LINES=""  # set once letters are filed: printed again on any stop
+# The handler before the launch, armed from here until the pointer's rename
+# replaces it. While a probe's or a step's pid is set it ends that process:
+# a probe, the reader, the check and the listing are each in their own
+# session (setsid), so a terminal's Ctrl-C never reaches them by itself;
+# the fetch is ended by its pid, and timeout passes the signal on. A signal
+# between a start and the assignment of its pid finds the pid in $!, and
+# only when $! has changed since before the start.
 on_interrupt() {
   local err
   if $PROBING && [ -z "$PROBE_PID" ] && [ "${!:-}" != "$PREV_BG" ]; then PROBE_PID="${!:-}"; fi
+  if $STEPPING && [ -z "$STEP_PID" ] && [ "${!:-}" != "$PREV_BG" ]; then STEP_PID="${!:-}"; fi
   if [ -n "$PROBE_PID" ]; then
     if ! err="$(kill -TERM -- "-$PROBE_PID" 2>&1)"; then
       echo "interrupt: group kill failed ($(oneline "$err")); sent TERM to pid $PROBE_PID"
       kill -TERM "$PROBE_PID"
     fi
     echo "interrupted: during the probe of $PROBE_MODEL; nothing launched"
+  elif [ -n "$STEP_PID" ] || [ -n "$STEP" ]; then
+    if [ -n "$STEP_PID" ]; then
+      if $STEP_GROUP; then
+        if ! err="$(kill -TERM -- "-$STEP_PID" 2>&1)"; then
+          echo "interrupt: group kill failed ($(oneline "$err")); sent TERM to pid $STEP_PID"
+          kill -TERM "$STEP_PID"
+        fi
+      else
+        kill -TERM "$STEP_PID" 2> /dev/null
+      fi
+    fi
+    [ -n "$COMMIT_LINES" ] && printf '%s\n' "$COMMIT_LINES"
+    echo "interrupted: during the opening ($STEP); nothing launched"
   else
     [ -n "$VERSION_PID" ] && kill -TERM "$VERSION_PID" 2> /dev/null
     [ -n "$REC_TMP" ] && rm -f -- "$REC_TMP"
     [ -n "$REC" ] && rm -f -- "$REC"
+    [ -n "$OPENING_TMP" ] && rm -f -- "$OPENING_TMP"
+    [ -n "$OPENING_FILE" ] && rm -f -- "$OPENING_FILE"
+    [ -n "$COMMIT_LINES" ] && printf '%s\n' "$COMMIT_LINES"
     echo "interrupted: before launch; nothing launched"
   fi
   exit 130
 }
 trap on_interrupt INT TERM HUP
 
-# ---- 4.1 step 5: the repo -------------------------------------------------
+# ---- the repo -------------------------------------------------------------
 if ! TOP="$(GIT_OPTIONAL_LOCKS=0 git rev-parse --show-toplevel)"; then
   echo "scaffold-launch: not inside a git repository; nothing probed" >&2
   exit 65
@@ -266,8 +362,14 @@ fi
 REPO="$(basename "$TOP")"
 cd "$TOP" || { echo "scaffold-launch: cannot enter $TOP" >&2; exit 65; }
 echo "repo:     $TOP"
+case "$REPO" in
+  .*) echo "scaffold-launch: the repo's directory name begins with a dot ($REPO); the hooks would not find its records. Nothing probed" >&2
+      exit 65 ;;
+esac
+echo "state:    $STATE_ROOT"
+[ -n "${SCAFFOLD_LAUNCH_READER_BOUND+x}" ] && echo "bound:    the reader, $READER_BOUND s (SCAFFOLD_LAUNCH_READER_BOUND)"
 
-# ---- 4.1 step 6: the version, bounded -------------------------------------
+# ---- the version, bounded, and its floor ----------------------------------
 # In the background under wait, as the probes are: bash runs a trap at once
 # when it is waiting, and only after a foreground command returns.
 t0="$(now_us)"
@@ -291,9 +393,25 @@ if [ "$rc" -ne 0 ] || [ -z "$CLAUDE_VERSION" ]; then
   exit 70
 fi
 echo "claude:   $CLAUDE_VERSION"
+# Below the floor a gate hook that fails to start passes the prompt: the
+# registration's onFailure is ignored. The first field of the version line,
+# as three dot-separated integers.
+VFIELD="${CLAUDE_VERSION%% *}"
+if ! [[ "$VFIELD" =~ ^([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})$ ]]; then
+  echo "scaffold-launch: the version '$VFIELD' is not three dot-separated integers; the floor is $FLOOR (a gate that fails to start must block). Nothing probed" >&2
+  exit 70
+fi
+V1=$((10#${BASH_REMATCH[1]})); V2=$((10#${BASH_REMATCH[2]})); V3=$((10#${BASH_REMATCH[3]}))
+IFS=. read -r F1 F2 F3 <<< "$FLOOR"
+if [ "$V1" -lt "$F1" ] || { [ "$V1" -eq "$F1" ] && [ "$V2" -lt "$F2" ]; } \
+   || { [ "$V1" -eq "$F1" ] && [ "$V2" -eq "$F2" ] && [ "$V3" -lt "$F3" ]; }; then
+  echo "scaffold-launch: Claude Code $VFIELD is below $FLOOR; below it a gate that fails to start passes the prompt. Update it, then run the launcher again. Nothing probed" >&2
+  exit 70
+fi
 
-# ---- 4.1 step 7: the tree, before any probe, so a refusal spends nothing --
+# ---- the tree, before any probe, so a refusal spends nothing --------------
 TREE_RECORD=""
+TREE_CLEAN=false
 check_tree() {
   local listing n
   if ! listing="$(GIT_OPTIONAL_LOCKS=0 git status --porcelain)"; then
@@ -303,6 +421,7 @@ check_tree() {
   if [ -z "$listing" ]; then
     echo "tree:     clean"
     TREE_RECORD="clean"
+    TREE_CLEAN=true
     return 0
   fi
   n="$(printf '%s\n' "$listing" | wc -l)"; n="$((n))"
@@ -318,10 +437,456 @@ check_tree() {
   exit 65
 }
 
-# ---- 4.2: probe and classify ----------------------------------------------
+# ---- 4.1 step 2: the registration, and the settings files read with it ----
+config_error() { echo "scaffold-launch: $1; nothing run" >&2; exit 78; }
+REG_PROJECT='replace the project'"'"'s block (the migration'"'"'s step 2)'
+reg_fail() {  # $1 file's name, $2 test number, $3 what the test found, $4 remedy
+  config_error "the hooks' registration ($1): test $2, $3; $4"
+}
+# Tests 3 to 7 on one copy of the project's file. Prints "<n>\t<G>\t<S>":
+# n is the first failing test or 0, G and S the counts of gate and printer
+# entries. G is the entries under UserPromptSubmit in which `command`, or
+# any string in `args`, holds the word prompt-gate; S those under
+# SessionStart in which either holds session-start.
+REG_JQ='
+def okentry: type == "object"
+  and ((has("command") | not) or (.command | type) == "string")
+  and ((has("args") | not) or (.args | type) == "array");
+def okgroup: type == "object"
+  and ((has("hooks") | not) or ((.hooks | type) == "array" and (.hooks | all(okentry))));
+def okev($e): (has($e) | not) or ((.[$e] | type) == "array" and (.[$e] | all(okgroup)));
+def shape: (has("hooks") | not)
+  or ((.hooks | type) == "object" and (.hooks | (okev("SessionStart") and okev("UserPromptSubmit"))));
+def ents($e): if (has("hooks") | not) or (.hooks | has($e) | not) then []
+  else [.hooks[$e][] | if has("hooks") then .hooks[] else empty end] end;
+def names($w): ((if has("command") then .command else "" end) | contains($w))
+  or ((if has("args") then .args else [] end) | any(type == "string" and contains($w)));
+def plain: .type == "command"
+  and ((has("args") or has("if") or has("async") or has("asyncRewake")) | not);
+if (shape | not) then "3\t0\t0"
+else
+  ([ents("UserPromptSubmit")[] | select(names("prompt-gate"))]) as $g
+  | ([ents("SessionStart")[] | select(names("session-start"))]) as $s
+  | (if (($g + $s) | all(plain) | not) then 4
+     elif (($g | length) == 0) != (($s | length) == 0) then 5
+     elif ($g | all(.onFailure == "block") | not) then 6
+     elif ($s | all(.command | split("session-start") | last | test("^[\"\\s]*$")) | not) then 7
+     else 0 end) as $n
+  | "\($n)\t\($g | length)\t\($s | length)"
+end'
+REG_WHY=(""
+  "it does not parse as one JSON object"
+  "disableAllHooks is true"
+  "its hooks are not in the shape the hooks page gives"
+  "a prompt-gate or session-start entry is not a plain command hook (type command, and no args, if, async or asyncRewake key)"
+  "one of prompt-gate and session-start is registered without the other"
+  "prompt-gate is registered without onFailure: block"
+  "session-start is registered with arguments"
+  "the working copy removes the registration HEAD carries")
+# reg_any <file> <name> <remedy path>: tests 1 and 2, on any file.
+reg_any() {
+  if ! jq -es 'length == 1 and (.[0] | type) == "object"' "$1" > /dev/null 2>&1; then
+    reg_fail "$2" 1 "${REG_WHY[1]}" "correct or remove it in $3"
+  fi
+  if jq -e '.disableAllHooks == true' "$1" > /dev/null 2>&1; then
+    reg_fail "$2" 2 "${REG_WHY[2]}" "correct or remove it in $3"
+  fi
+}
+REG_G=0; REG_S=0
+# reg_project <file> <name>: tests 1 to 7 on a copy of the project's file.
+reg_project() {
+  local out n
+  reg_any "$1" "$2" ".claude/settings.json"
+  if ! out="$(jq -r "$REG_JQ" "$1" 2> "$SCRATCH/reg.err")"; then
+    reg_fail "$2" 3 "${REG_WHY[3]} (jq: $(oneline "$(cat "$SCRATCH/reg.err")"))" "$REG_PROJECT"
+  fi
+  IFS=$'\t' read -r n REG_G REG_S <<< "$out"
+  if ! [[ "$n" =~ ^[0-7]$ ]]; then reg_fail "$2" 3 "${REG_WHY[3]}" "$REG_PROJECT"; fi
+  if [ "$n" -ne 0 ]; then reg_fail "$2" "$n" "${REG_WHY[$n]}" "$REG_PROJECT"; fi
+}
+read_registration() {
+  local entry n=0 head_has=false head_g=0 head_s=0 work_read=false work_g=0 work_s=0 f
+  f=".claude/settings.json"
+  while IFS= read -r -d '' entry; do n=$((n + 1)); done < <(GIT_OPTIONAL_LOCKS=0 git ls-tree -z HEAD -- "$f")
+  if [ "$n" -gt 0 ]; then
+    head_has=true
+    if ! git show "HEAD:$f" > "$SCRATCH/settings.head" 2> "$SCRATCH/reg.err"; then
+      reg_fail "HEAD's $f" 1 "git show failed for a path ls-tree listed ($(oneline "$(cat "$SCRATCH/reg.err")"))" "correct or remove it in $f"
+    fi
+    reg_project "$SCRATCH/settings.head" "HEAD's $f"
+    head_g="$REG_G"; head_s="$REG_S"
+  fi
+  # Claude Code runs the working copy, so it is read when it exists and
+  # differs by bytes from HEAD's (or HEAD has none).
+  if [ -e "$f" ] || [ -L "$f" ]; then
+    if ! $head_has || ! cmp -s -- "$f" "$SCRATCH/settings.head"; then
+      work_read=true
+      reg_project "$f" "the working copy of $f"
+      work_g="$REG_G"; work_s="$REG_S"
+    else
+      work_g="$head_g"; work_s="$head_s"
+    fi
+  fi
+  f=".claude/settings.local.json"
+  if [ -e "$f" ] || [ -L "$f" ]; then reg_any "$f" "$f" "$f"; fi
+  f="$CONFIG_DIR/settings.json"
+  if [ -e "$f" ] || [ -L "$f" ]; then reg_any "$f" "$f" "$f"; fi
+  # test 8, across the two copies
+  if [ "$head_g" -gt 0 ] && [ "$head_s" -gt 0 ] && { [ "$work_g" -eq 0 ] || [ "$work_s" -eq 0 ]; }; then
+    reg_fail "the working copy of .claude/settings.json" 8 "${REG_WHY[8]}" "$REG_PROJECT"
+  fi
+  if [ "$head_g" -eq 0 ] && [ "$head_s" -eq 0 ] && [ "$work_g" -eq 0 ] && [ "$work_s" -eq 0 ]; then
+    echo "registration: none in this project (a managed file must carry it)"
+  else
+    echo "registration: prompt-gate and session-start, in .claude/settings.json"
+  fi
+  : "$work_read"
+}
+
+# ---- 4.1 step 3: the declaration, from HEAD -------------------------------
+READER=""        # empty: none declared
+CHECK=""         # empty: none declared
+CHECK_BOUND=120
+CHECK_BLOCKS=""  # space-separated
+decl_error() { config_error ".claude/opening.conf at HEAD: $1"; }
+read_declaration() {
+  local f=".claude/opening.conf" entry n=0 meta mode type sha size count line ln=0 key rest value
+  local seen_reader=false seen_check=false seen_bound=false seen_blocks=false b
+  local -A seen=()
+  while IFS= read -r -d '' entry; do n=$((n + 1)); meta="${entry%%$'\t'*}"; done < <(GIT_OPTIONAL_LOCKS=0 git ls-tree -z HEAD -- "$f")
+  [ "$n" -eq 1 ] || decl_error "the file is absent (write it: the migration's step 2)"
+  read -r mode type sha <<< "$meta"
+  if [ "$mode" != 100644 ] || [ "$type" != blob ]; then
+    decl_error "it is not a regular file there ($mode $type)"
+  fi
+  size="$(git cat-file -s "$sha")" || decl_error "its size could not be read"
+  git cat-file blob "$sha" > "$SCRATCH/opening.conf" || decl_error "it could not be read"
+  count="$(tr -d '\000' < "$SCRATCH/opening.conf" | wc -c)"; count="$((count))"
+  [ "$count" -eq "$size" ] || decl_error "it holds a NUL byte"
+  count="$(tr -cd '\r' < "$SCRATCH/opening.conf" | wc -c)"; count="$((count))"
+  [ "$count" -eq 0 ] || decl_error "it holds a carriage return"
+  while IFS= read -r line || [ -n "$line" ]; do
+    ln=$((ln + 1))
+    [ -n "$line" ] || continue
+    case "$line" in '#'*) continue ;; esac
+    case "$line" in *:*) ;; *) decl_error "line $ln is not '<key>: <value>'" ;; esac
+    key="${line%%:*}"; rest="${line#*:}"
+    case "$key" in
+      reader|check|check-bound|check-blocks) ;;
+      *) decl_error "line $ln: '$(oneline "$key")' is not a key (reader, check, check-bound, check-blocks; no leading whitespace)" ;;
+    esac
+    case "$rest" in ' '*) ;; *) decl_error "line $ln: the key is followed by a colon and one space" ;; esac
+    value="${rest# }"
+    while [ -n "$value" ]; do
+      case "$value" in *' '|*"$TAB") value="${value%?}" ;; *) break ;; esac
+    done
+    [ -n "$value" ] || decl_error "line $ln: $key has no value"
+    [ -z "${seen[$key]+x}" ] || decl_error "line $ln: $key is given twice"
+    seen[$key]=1
+    case "$key" in
+      reader)
+        seen_reader=true
+        case "$value" in
+          none) READER="" ;;
+          '~/'*) READER="${HOME:-}/${value#'~/'}" ;;
+          /*) READER="$value" ;;
+          *) decl_error "line $ln: reader is 'none' or one path that begins / or ~/" ;;
+        esac ;;
+      check)
+        seen_check=true
+        case "/$value/" in
+          //*|*/../*) decl_error "line $ln: check is a path relative to the top level, with no '..'" ;;
+        esac
+        n=0; meta=""
+        while IFS= read -r -d '' entry; do n=$((n + 1)); meta="${entry%%$'\t'*}"; done < <(GIT_OPTIONAL_LOCKS=0 git ls-tree -z HEAD -- "$value")
+        read -r mode type sha <<< "$meta"
+        if [ "$n" -ne 1 ] || [ "$mode" != 100755 ] || [ "$type" != blob ]; then
+          decl_error "line $ln: check '$value' is not one executable file at HEAD (100755 blob)"
+        fi
+        CHECK="$value" ;;
+      check-bound)
+        seen_bound=true
+        if ! [[ "$value" =~ ^[1-9][0-9]{0,2}$ ]] || [ "$value" -gt 600 ]; then
+          decl_error "line $ln: check-bound is an integer from 1 to 600"
+        fi
+        CHECK_BOUND="$value" ;;
+      check-blocks)
+        seen_blocks=true
+        [[ "$value" =~ ^[1-9][0-9]{0,2}(\ [1-9][0-9]{0,2})*$ ]] \
+          || decl_error "line $ln: check-blocks is integers from 1 to 123, separated by single spaces"
+        local -A blk=()
+        for b in $value; do
+          [ "$b" -le 123 ] || decl_error "line $ln: check-blocks holds $b; an exit of 124 or above always blocks"
+          [ -z "${blk[$b]+x}" ] || decl_error "line $ln: check-blocks holds $b twice"
+          blk[$b]=1
+        done
+        CHECK_BLOCKS="$value" ;;
+    esac
+  done < "$SCRATCH/opening.conf"
+  $seen_reader || decl_error "it has no reader line (reader: none, or a path)"
+  if ! $seen_check && { $seen_bound || $seen_blocks; }; then
+    decl_error "it has a check- key and no check"
+  fi
+  if [ ! -e "$f" ] || ! cmp -s -- "$f" "$SCRATCH/opening.conf"; then
+    echo "opening.conf: the working copy differs from HEAD; HEAD's is used"
+  fi
+}
+
+# ---- 4.2: the opening -----------------------------------------------------
+BODY="$SCRATCH/opening.body"
+: > "$BODY"
+# say: one line to the terminal and into the saved text
+say() { printf '%s\n' "$1"; printf '%s\n' "$1" >> "$BODY"; }
+# say_file: a step's stream, to both
+say_file() { if [ -s "$1" ]; then cat -- "$1"; cat -- "$1" >> "$BODY"; fi; }
+# run_step <name> <out> <err> <command...>: in its own process group, in
+# the background, the launcher waiting, standard input from /dev/null.
+STEP_RC=0
+run_step() {
+  local name="$1" out="$2" err="$3"; shift 3
+  STEP="$name"; PREV_BG="${!:-}"; STEP_GROUP=true; STEPPING=true
+  setsid "$@" < /dev/null > "$out" 2> "$err" &
+  STEP_PID=$!
+  wait "$STEP_PID"; STEP_RC=$?
+  STEP_PID=""; STEPPING=false
+}
+OPEN_START=0; OPEN_END=0
+FETCH_RC="-"; BEHIND="-"; BEHIND_RC=0; UPSTREAM="ok"; BRANCH=""
+READER_RC="-"; READER_EPOCH=0
+CHECK_RC="-"; CHECK_SECS=0; CHECK_RECORD="-"
+LIST_RC="-"; LIST_BAD=false; N_LISTED="-"; N_FILED="-"; TOOL_RC="-"
+VERDICT=""; VERDICT_EXIT=0
+TOKEN_RE='^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*\.md$'
+corr_entries() {  # the entries of git status under docs/correspondence, one per line, sorted
+  GIT_OPTIONAL_LOCKS=0 git status --porcelain -z --untracked-files=all -- docs/correspondence | tr '\0' '\n' | sort
+}
+reader_why() {
+  case "$1" in
+    3) printf '%s' "this opening's sweep produced no report of its own" ;;
+    64) printf '%s' "usage, or this repo is not registered with the reader" ;;
+    78) printf '%s' "wrong home" ;;
+    126|127) printf '%s' "the reader $READER is not executable or not found" ;;
+    124|137) printf '%s' "the reader hit the launcher's $READER_BOUND s bound" ;;
+    *) printf '%s' "unnamed exit" ;;
+  esac
+}
+run_opening() {
+  local out err line t0 us b before after tokens=()
+  OPEN_START="$(date +%s)"
+  # The v1.13.0 gate read one verdict file per repo; this repo's is removed
+  # at every opening, so an old gate cannot pass on what it left. Other
+  # repos' are left: an old gate there reads a missing verdict as blocked.
+  if [ -e "$STATE_ROOT/$REPO.verdict" ] || [ -L "$STATE_ROOT/$REPO.verdict" ]; then
+    if ! rm -f -- "$STATE_ROOT/$REPO.verdict"; then
+      echo "scaffold-launch: could not remove the old verdict file $STATE_ROOT/$REPO.verdict; nothing launched" >&2
+      exit 73
+    fi
+  fi
+  if [ -n "$READER" ]; then
+    echo "opening:  the fetch waits up to $FETCH_BOUND s and the reader up to $READER_BOUND s"
+  else
+    echo "opening:  the fetch waits up to $FETCH_BOUND s; no reader is declared"
+  fi
+
+  # 1. the repo
+  STEP="repo"
+  say "== repo"
+  if ! out="$(GIT_OPTIONAL_LOCKS=0 git status -sb)"; then
+    echo "scaffold-launch: git status failed; nothing probed" >&2; exit 65
+  fi
+  say "${out%%$'\n'*}"
+  if ! out="$(GIT_OPTIONAL_LOCKS=0 git log --oneline -1)"; then
+    echo "scaffold-launch: git log failed; nothing probed" >&2; exit 65
+  fi
+  say "$out"
+
+  # 2. the fetch: the bound's written form at a command start, no setsid
+  # (bin/scaffold-docset-check rule 5); ended by its pid on an interrupt.
+  STEP="fetch"
+  say "== fetch"
+  out="$SCRATCH/fetch.out"; err="$SCRATCH/fetch.err"
+  PREV_BG="${!:-}"; STEP_GROUP=false; STEPPING=true
+  GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o BatchMode=yes' timeout -k 5 60 git fetch --quiet </dev/null >"$out" 2>"$err" &
+  STEP_PID=$!
+  wait "$STEP_PID"; FETCH_RC=$?
+  STEP_PID=""; STEPPING=false
+  say_file "$out"; say_file "$err"
+  say "fetch exit: $FETCH_RC (124 is a timeout, 137 a kill after it)"
+
+  # 3. the upstream: three reads, each command's own exit
+  STEP="upstream"
+  BRANCH="$(git symbolic-ref -q --short HEAD)"; b=$?
+  if [ "$b" -eq 1 ]; then
+    UPSTREAM="detached"; say "upstream: HEAD is detached"
+  elif [ "$b" -ne 0 ]; then
+    echo "scaffold-launch: git symbolic-ref failed (exit $b); nothing probed" >&2; exit 65
+  elif ! git rev-parse --abbrev-ref --symbolic-full-name '@{u}' > /dev/null 2>&1; then
+    UPSTREAM="none"; say "upstream: none"
+  else
+    out="$(git rev-list --count 'HEAD..@{u}' 2> "$SCRATCH/behind.err")"; BEHIND_RC=$?
+    if [ "$BEHIND_RC" -eq 0 ] && [[ "$out" =~ ^[0-9]+$ ]]; then
+      BEHIND="$out"; say "behind upstream: $BEHIND"
+    else
+      UPSTREAM="unread"; say "behind upstream: could not be read (exit $BEHIND_RC)"
+      say_file "$SCRATCH/behind.err"
+    fi
+  fi
+
+  # 4. the reader
+  if [ -z "$READER" ]; then
+    say "== reader: none declared"
+  else
+    say "== reader"
+    READER_EPOCH="$(date +%s)"
+    run_step "reader" "$SCRATCH/reader.out" "$SCRATCH/reader.err" \
+      timeout -k 5 "$READER_BOUND" "$READER" --sweep --repo "$REPO"
+    READER_RC="$STEP_RC"
+    say_file "$SCRATCH/reader.out"; say_file "$SCRATCH/reader.err"
+    say "reader exit: $READER_RC"
+  fi
+
+  # 5. the project's check, before the letters step, so the tree it sees is
+  # the one the tree check read
+  if [ -z "$CHECK" ]; then
+    say "== check: none declared"
+  elif ! $TREE_CLEAN; then
+    say "== check: not run (tree not clean)"
+    CHECK_RECORD="not run (tree not clean)"
+  else
+    say "== check"
+    t0="$(now_us)"
+    run_step "check" "$SCRATCH/check.out" "$SCRATCH/check.err" \
+      timeout -k 5 "$CHECK_BOUND" "$TOP/$CHECK"
+    CHECK_RC="$STEP_RC"
+    us=$(( $(now_us) - t0 )); CHECK_SECS=$(( us / 1000000 ))
+    say_file "$SCRATCH/check.out"; say_file "$SCRATCH/check.err"
+    line="check exit: $CHECK_RC after $CHECK_SECS s"
+    if { [ "$CHECK_RC" -eq 124 ] || [ "$CHECK_RC" -eq 137 ]; } && [ "$CHECK_SECS" -ge "$CHECK_BOUND" ]; then
+      line="$line -- TIMED OUT at its $CHECK_BOUND s bound"
+    fi
+    say "$line"
+    CHECK_RECORD="$CHECK_RC $CHECK_SECS"
+  fi
+
+  # ---- 4.3: the verdict, rules 1 to 6 ----
+  if [ "$FETCH_RC" -ne 0 ]; then
+    VERDICT="blocked: fetch exit $FETCH_RC"
+  elif [ "$UPSTREAM" = detached ]; then
+    VERDICT="blocked: HEAD is detached -- switch to a branch in your terminal"
+  elif [ "$UPSTREAM" = none ]; then
+    VERDICT="blocked: no upstream for $(oneline "$BRANCH") -- set one in your terminal with git branch --set-upstream-to"
+  elif [ "$UPSTREAM" = unread ]; then
+    VERDICT="blocked: the distance from upstream could not be read (exit $BEHIND_RC)"
+  elif [ "$BEHIND" != 0 ]; then
+    VERDICT="blocked: behind upstream ($BEHIND) -- pull in your terminal with the line in PROJECT-INSTRUCTIONS.md, Claude Code sessions"
+  elif [ -n "$READER" ] && [ "$READER_RC" -ne 0 ] && [ "$READER_RC" -ne 1 ] && [ "$READER_RC" -ne 2 ]; then
+    VERDICT="blocked: reader exit $READER_RC -- $(reader_why "$READER_RC")"
+  elif [ "$CHECK_RC" != "-" ] && [ "$CHECK_RC" -ge 124 ]; then
+    VERDICT="blocked: check exit $CHECK_RC ($CHECK) -- an exit of 124 or above always blocks"
+  elif [ "$CHECK_RC" != "-" ]; then
+    for b in $CHECK_BLOCKS; do
+      if [ "$b" -eq "$CHECK_RC" ]; then
+        VERDICT="blocked: check exit $CHECK_RC ($CHECK) -- the project names this exit"
+      fi
+    done
+  fi
+  if [ -n "$VERDICT" ]; then VERDICT_EXIT=76; return 0; fi
+
+  # 6. the letters: only on an opening no rule has blocked, and only when a
+  # reader ran. A blocked opening files nothing.
+  if [ -n "$READER" ]; then
+    say "== letters"
+    run_step "letters listing" "$SCRATCH/list.out" "$SCRATCH/list.err" \
+      timeout -k 5 "$LETTERS_BOUND" "$READER" --letters-to-file --since "$READER_EPOCH" --repo "$REPO"
+    LIST_RC="$STEP_RC"
+    say_file "$SCRATCH/list.err"   # printed, never matched
+    N_LISTED=0; N_FILED=0
+    while IFS= read -r line || [ -n "$line" ]; do
+      if [[ "$line" =~ $TOKEN_RE ]]; then tokens+=("$line"); N_LISTED=$((N_LISTED + 1))
+      else LIST_BAD=true; fi
+      say "$line"
+    done < "$SCRATCH/list.out"
+    say "letters listing exit: $LIST_RC"
+    if [ "$LIST_RC" -ne 0 ] && [ "$LIST_RC" -ne 2 ]; then
+      VERDICT="blocked: letters listing exit $LIST_RC"; VERDICT_EXIT=76; return 0
+    fi
+    if $LIST_BAD; then
+      VERDICT="blocked: the letters listing printed a line that is not a letter"; VERDICT_EXIT=76; return 0
+    fi
+    if [ "${#tokens[@]}" -eq 0 ]; then
+      say "letters: none listed"
+    else
+      STEP="filing letters"
+      if ! before="$(corr_entries)"; then
+        echo "scaffold-launch: git status failed; nothing probed" >&2; exit 65
+      fi
+      # in the foreground: local and short. An interrupt during it is held
+      # until what it filed has been read from the tree, so the commit
+      # lines are printed before the launcher stops (4.10).
+      HELD=false
+      trap 'HELD=true' INT TERM HUP
+      "$TOP/bin/scaffold-file-letter" "${tokens[@]}" > "$SCRATCH/tool.out" 2> "$SCRATCH/tool.err" < /dev/null
+      TOOL_RC=$?
+      say_file "$SCRATCH/tool.out"; say_file "$SCRATCH/tool.err"
+      if ! after="$(corr_entries)"; then
+        echo "scaffold-launch: git status failed; nothing probed" >&2; exit 65
+      fi
+      # the entries present after and not before: read from the tree, not
+      # from the tool's prose
+      N_FILED="$(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | grep -c .)"
+      N_FILED="$((N_FILED))"
+      if [ "$N_FILED" -gt 0 ]; then
+        COMMIT_LINES="$(grep '^to commit:' "$SCRATCH/tool.out")"
+        [ -n "$COMMIT_LINES" ] && COMMIT_LINES+=$'\n'
+        COMMIT_LINES+="then: git commit -m \"file $N_FILED inbound letters\""
+        while IFS= read -r line; do say "$line"; done <<< "$COMMIT_LINES"
+      fi
+      trap on_interrupt HUP INT TERM  # the handler again, after the hold
+      if $HELD; then on_interrupt; fi
+      if [ "$TOOL_RC" -ne 0 ]; then
+        VERDICT="blocked: a letter was not filed (scaffold-file-letter exit $TOOL_RC)"; VERDICT_EXIT=76; return 0
+      fi
+      if [ "$N_FILED" -gt 0 ]; then
+        VERDICT="stopped: $N_FILED letters filed -- stage and commit them with the lines above, then run the launcher again"
+        VERDICT_EXIT=77; return 0
+      fi
+    fi
+  fi
+  if [ -n "$READER" ]; then VERDICT="open: reader exit $READER_RC"; else VERDICT="open: no reader"; fi
+  VERDICT_EXIT=0
+}
+
+# ---- probes, each under a probe record (4.4) ------------------------------
 LAUNCH_MODEL=""
 PROBE_RECORD=()
 N_PROBE=0
+new_uuid() {  # prints a lower-case uuid, or exits 70
+  local u=""
+  if command -v uuidgen > /dev/null && u="$(uuidgen)" && [ -n "$u" ]; then :
+  elif [ -r /proc/sys/kernel/random/uuid ] && read -r u < /proc/sys/kernel/random/uuid && [ -n "$u" ]; then :
+  else
+    echo "scaffold-launch: no uuid source (uuidgen, /proc/sys/kernel/random/uuid); nothing launched" >&2
+    exit 70
+  fi
+  u="${u,,}"
+  if ! [[ "$u" =~ $UUID_RE ]]; then
+    echo "scaffold-launch: the uuid source gave '$u', not a uuid; nothing launched" >&2
+    exit 70
+  fi
+  printf '%s' "$u"
+}
+# A probe record left by a launcher that was killed is removed at the start.
+clear_probe_records() {
+  local f l
+  shopt -s nullglob
+  for f in "$STATE/$REPO"/*.record; do
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    while IFS= read -r l || [ -n "$l" ]; do
+      case "$l" in "probe-of: "*) rm -f -- "$f"; break ;; esac
+    done < "$f"
+  done
+  shopt -u nullglob
+}
 # show_raw <stdout file> <stderr file>: the durable evidence of a probe that
 # FAILED or COULD NOT READ; the scratch files are gone at exit.
 show_raw() {
@@ -329,19 +894,31 @@ show_raw() {
   echo "      stderr:"; sed 's/^/        /' "$2"
 }
 probe_models() {
-  local m out err t0 us secs whole rc is_error status api_error nkeys keys canonical shown
+  local m out err t0 us secs whole rc is_error status api_error nkeys keys canonical shown pid
   for m in "${MODELS[@]}"; do
     N_PROBE=$((N_PROBE + 1))
     out="$SCRATCH/probe-$N_PROBE.out"; err="$SCRATCH/probe-$N_PROBE.err"
     PROBE_MODEL="$m"
+    # the probe's own record, so a managed gate passes the probe's prompt
+    pid="$(new_uuid)" || exit 70
+    if ! mkdir -p "$STATE/$REPO"; then
+      echo "scaffold-launch: could not make the record directory $STATE/$REPO; nothing launched" >&2
+      exit 73
+    fi
+    PROBE_REC="$STATE/$REPO/$pid.record"
+    if ! printf 'repo: %s\nprobe-of: %s\nopening: open: a launcher probe\nopening-epoch: %s\n' \
+         "$(oneline "$REPO")" "$m" "$(date +%s)" > "$PROBE_REC"; then
+      echo "scaffold-launch: could not write the probe record $PROBE_REC; nothing launched" >&2
+      exit 73
+    fi
     t0="$(now_us)"
     PREV_BG="${!:-}"; PROBING=true
-    setsid timeout -k 5 "$PROBE_TIMEOUT" "$CLAUDE" -p --safe-mode --model "$m" --output-format json --tools "" --no-session-persistence --permission-prompts none --effort low 'Reply with the single word ok.' < /dev/null > "$out" 2> "$err" &
+    setsid timeout -k 5 "$PROBE_TIMEOUT" "$CLAUDE" -p --safe-mode --model "$m" --output-format json --tools "" --no-session-persistence --session-id "$pid" --permission-prompts none --effort low 'Reply with the single word ok.' < /dev/null > "$out" 2> "$err" &
     PROBE_PID=$!
     wait "$PROBE_PID"; rc=$?
     PROBE_PID=""; PROBING=false
+    rm -f -- "$PROBE_REC"; PROBE_REC=""
     us=$(( $(now_us) - t0 )); secs="$(tenths "$us")"; whole=$(( us / 1000000 ))
-
     # 1. the bound. A hang is not read as "unavailable".
     if [ "$rc" -eq 124 ] || { [ "$rc" -eq 137 ] && [ "$whole" -ge "$PROBE_TIMEOUT" ]; }; then
       echo "probe:    $m -- TIMED OUT after ${PROBE_TIMEOUT}s (exit $rc)"
@@ -375,6 +952,8 @@ probe_models() {
       exit 70  # a FAILED verdict stops: the fault is not the model's
     fi
     # 4. an answer: the keys of .modelUsage are the models that answered.
+    # A prompt a gate refused has is_error false and no model's usage: it
+    # is not an answer.
     if [ "$is_error" = false ]; then
       if [ "$status" != null ]; then
         echo "probe:    $m -- COULD NOT READ -- is_error false with api_error_status $status"
@@ -406,38 +985,65 @@ probe_models() {
   return 0
 }
 
-# ---- 4.3 steps 1 to 3: the record, then its pointer -----------------------
+# ---- the saved opening, the record, then its pointer ----------------------
 UUID=""
+PTR_TMP=""
 fail_record() {
   echo "scaffold-launch: $1; nothing launched" >&2
   [ -n "$REC_TMP" ] && rm -f -- "$REC_TMP"
   [ -n "$REC" ] && rm -f -- "$REC"
-  [ -n "${PTR_TMP:-}" ] && rm -f -- "$PTR_TMP"
+  [ -n "$OPENING_TMP" ] && rm -f -- "$OPENING_TMP"
+  [ -n "$OPENING_FILE" ] && rm -f -- "$OPENING_FILE"
+  [ -n "$PTR_TMP" ] && rm -f -- "$PTR_TMP"
+  [ -n "$COMMIT_LINES" ] && printf '%s\n' "$COMMIT_LINES" >&2
   exit 73
 }
 write_record_and_pointer() {
-  local dir text want got line a waited ptr ptr_text
+  local dir text want got line a waited ptr ptr_text head good filed_n opening_sha
   # 1. the session id.
-  if command -v uuidgen > /dev/null && UUID="$(uuidgen)" && [ -n "$UUID" ]; then :
-  elif [ -r /proc/sys/kernel/random/uuid ] && read -r UUID < /proc/sys/kernel/random/uuid && [ -n "$UUID" ]; then :
-  else
-    echo "scaffold-launch: no uuid source (uuidgen, /proc/sys/kernel/random/uuid); nothing launched" >&2
-    exit 70
-  fi
-  UUID="${UUID,,}"
-  if ! [[ "$UUID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
-    echo "scaffold-launch: the uuid source gave '$UUID', not a uuid; nothing launched" >&2
-    exit 70
-  fi
-  # 2. the record: composed, hashed, written beside its final name, read back
-  # by hash, then renamed. The rename is the step's last write.
+  UUID="$(new_uuid)" || exit 70
   dir="$STATE/$REPO"
   mkdir -p "$dir" || fail_record "could not make the record directory $dir"
+  # 2. the opening's saved text: a head that fits a 2,000-character
+  # preview, then the sections in the order they ran. Written beside its
+  # final name, read back by hash, renamed; before the record, which
+  # carries its hash.
+  good="$(stamp_of $((OPEN_START + MAX_AGE)))"
+  filed_n="$N_FILED"; [ "$filed_n" = "-" ] && filed_n=0
+  OPENING_TMP="$dir/$UUID.opening.tmp"; OPENING_FILE="$dir/$UUID.opening"
+  head="== opening: run by bin/scaffold-launch before this session, as the operator"$'\n'
+  head+="ran: $(stamp_of "$OPEN_START") to $(stamp_of "$OPEN_END")"$'\n'
+  head+="good until: $good; after it the gate refuses every prompt -- /exit and run the launcher again"$'\n'
+  head+="session: $UUID"$'\n'
+  head+="gate: $(oneline "$VERDICT")"$'\n'
+  head+="fetch exit: $FETCH_RC | behind upstream: $BEHIND | reader exit: $READER_RC | check exit: $CHECK_RC | letters filed: $filed_n"$'\n'
+  head+="whole text: $(oneline "$OPENING_FILE")"$'\n'
+  { printf '%s' "$head"; cat -- "$BODY"; } > "$OPENING_TMP" || fail_record "could not write $OPENING_TMP"
+  chmod 644 "$OPENING_TMP" || fail_record "could not set the mode of $OPENING_TMP"
+  want="$( { printf '%s' "$head"; cat -- "$BODY"; } | sha256sum | cut -d' ' -f1)"
+  got="$(sha_of_file "$OPENING_TMP")" || fail_record "could not read back $OPENING_TMP"
+  [ "$got" = "$want" ] || fail_record "the saved opening read back with sha256 $got, composed as $want"
+  mv -T -- "$OPENING_TMP" "$OPENING_FILE" || fail_record "could not rename the saved opening into place at $OPENING_FILE"
+  OPENING_TMP=""
+  opening_sha="$want"
+  # 3. the record: composed, hashed, written beside its final name, read back
+  # by hash, then renamed. The rename is the step's last write.
   text="repo: $(oneline "$REPO")"$'\n'
   text+="toplevel: $(oneline "$TOP")"$'\n'
   text+="started: $(now_stamp)"$'\n'
   text+="claude: $CLAUDE_VERSION"$'\n'
   text+="tree: $TREE_RECORD"$'\n'
+  text+="opening: $(oneline "$VERDICT")"$'\n'
+  text+="opening-ran: $(stamp_of "$OPEN_START") $(stamp_of "$OPEN_END")"$'\n'
+  text+="opening-epoch: $OPEN_START"$'\n'
+  text+="fetch: $FETCH_RC"$'\n'
+  text+="behind: $BEHIND"$'\n'
+  text+="reader-path: $(oneline "${READER:-none}")"$'\n'
+  text+="reader-exit: $READER_RC"$'\n'
+  text+="check-path: $(oneline "${CHECK:-none}")"$'\n'
+  text+="check-exit: $CHECK_RECORD"$'\n'
+  text+="letters: $N_LISTED $N_FILED"$'\n'
+  text+="opening-file: $opening_sha"$'\n'
   text+="order: $ORDER"$'\n'
   for line in "${PROBE_RECORD[@]}"; do text+="$line"$'\n'; done
   text+="launched: $LAUNCH_MODEL"$'\n'
@@ -456,14 +1062,14 @@ write_record_and_pointer() {
     waited=0
     while [ ! -e "$SCAFFOLD_LAUNCH_HOLD" ]; do
       if [ "$waited" -ge $(( HOLD_BOUND * 10 )) ]; then
-        rm -f -- "$REC"
+        rm -f -- "$REC" "$OPENING_FILE"
         echo "scaffold-launch: SCAFFOLD_LAUNCH_HOLD hit its ${HOLD_BOUND} s bound; nothing launched" >&2
         exit 70
       fi
       sleep 0.1; waited=$((waited + 1))
     done
   fi
-  # 3. the point of no return is the pointer's rename, so the launch-phase
+  # 4. the point of no return is the pointer's rename, so the launch-phase
   # handler is set first. A handler, not an ignore: an ignore is inherited by
   # every child and would take Ctrl-C away from the session; a handler is
   # reset to the default in the child, and bash runs it after the child ends.
@@ -481,16 +1087,17 @@ write_record_and_pointer() {
     if [ -e "$PTR_TMP" ]; then fail_record "could not rename the pointer into place at $ptr"; fi
   fi
   PTR_TMP=""
+  echo "opening:  good until $good"
 }
 
-# ---- 4.3 step 6: the session, in the foreground, not exec -----------------
+# ---- the session, in the foreground, not exec -----------------------------
 SESSION_EXIT=0
 run_session() {
   "$CLAUDE" --model "$LAUNCH_MODEL" --session-id "$UUID" "${PASS[@]}"
   SESSION_EXIT=$?
 }
 
-# ---- 4.4: after the session -----------------------------------------------
+# ---- after the session (4.7) ----------------------------------------------
 # Every append to the record comes before the print that reports it, and a
 # print that fails (a closed terminal) does not stop the appends.
 N_APPENDED=0
@@ -498,12 +1105,49 @@ append() {
   if printf '%s\n' "$1" >> "$REC"; then N_APPENDED=$((N_APPENDED + 1))
   else echo "scaffold-launch: could not append to $REC: $1" >&2; fi
 }
+# Each transcript line is parsed alone, so one unparsable line is counted
+# and the rest are still read. The parse result is wrapped in an array, so a
+# literal null or false line is a JSON value, not a failure.
+# M: an assistant line with a model. W: one without. N: not JSON, or a JSON
+# value that is not an object, with its length. O: any other object.
+# What is carried out of jq is cut at 200 characters first and cleaned by
+# code point, not by a regex: a long run of control characters (a
+# zero-filled tail) must not cost more than its length. The set replaced:
+# C0, DEL, C1, and the bidirectional controls.
+TRANSCRIPT_JQ='
+def bad: . < 32 or . == 127 or (. >= 128 and . <= 159) or . == 1564
+  or . == 8206 or . == 8207 or (. >= 8234 and . <= 8238) or (. >= 8294 and . <= 8297);
+def clean: explode | map(if bad then 32 else . end) | implode;
+. as $l
+| first((try ($l | fromjson | [.]) catch null), null) as $p
+| if $p == null or ($p[0] | type) != "object"
+  then "N\t" + ($l | length | tostring) + "\t" + ($l[0:200] | clean)
+  elif $p[0].type == "assistant" then
+    (if ($p[0].message | type) == "object" and ($p[0].message.model | type) == "string"
+     then $p[0].message.model else "" end) as $raw
+    | ($raw[0:200] | clean) as $m
+    | if ($m | test("^ *$")) then "W\t"
+      elif ($raw | length) > 200 then "M\t" + $m + " [cut at 200 characters]"
+      elif $m != $raw then "M\t" + $m + " [control characters replaced]"
+      else "M\t" + $m end
+  else "O\t" end'
+SUB_BOUND=200
 after_session() {
-  local slug path stamp tagged tag rest len model read_failed=0 n_without=0 n_notjson=0 i
+  local slug path stamp tagged tag rest len model read_failed=0 n_without=0 n_notjson=0 i line
   local -a order=() notjson=() printed=()
   local -A count=()
+  local subdir f n_read=0 n_unread=0 n_over=0 s_without=0 s_notjson=0 n_seen=0
+  local -a s_order=() files=()
+  local -A s_count=()
   trap '' PIPE
-  append "ended: $(now_stamp)"
+  # A record that cannot be ended would pass a resume of this session.
+  if ! printf '%s\n' "ended: $(now_stamp)" >> "$REC"; then
+    if ! printf '%s\n' "ended: $(now_stamp)" >> "$REC"; then
+      echo "scaffold-launch: could not end the record at $REC; a resume of this session would pass the gate -- remove the record" >&2
+      exit 73
+    fi
+  fi
+  N_APPENDED=$((N_APPENDED + 1))
   append "exit: $SESSION_EXIT"
   slug="${TOP//[^A-Za-z0-9]/-}"
   path="$CONFIG_DIR/projects/$slug/$UUID.jsonl"
@@ -519,29 +1163,7 @@ after_session() {
     printed+=("ran:      transcript could not be read (not a regular file)")
   else
     append "transcript: $path"
-    # Each line is parsed alone, so one unparsable line is counted and
-    # printed and the rest are still read. The parse result is wrapped in an
-    # array, so a literal null or false line is a JSON value, not a failure.
-    # M: an assistant line with a model. W: one without. N: not JSON, or a
-    # JSON value that is not an object, with its length. O: any other object.
-    # What is carried out of jq is cut at 200 characters first and cleaned by
-    # code point, not by a regex: a long run of control characters (a
-    # zero-filled tail) must not cost more than its length.
-    tagged="$(jq -R -r '
-      def clean: explode | map(if . < 32 or . == 127 then 32 else . end) | implode;
-      . as $l
-      | first((try ($l | fromjson | [.]) catch null), null) as $p
-      | if $p == null or ($p[0] | type) != "object"
-        then "N\t" + ($l | length | tostring) + "\t" + ($l[0:200] | clean)
-        elif $p[0].type == "assistant" then
-          (if ($p[0].message | type) == "object" and ($p[0].message.model | type) == "string"
-           then $p[0].message.model else "" end) as $raw
-          | ($raw[0:200] | clean) as $m
-          | if ($m | test("^ *$")) then "W\t"
-            elif ($raw | length) > 200 then "M\t" + $m + " [cut at 200 characters]"
-            elif $m != $raw then "M\t" + $m + " [control characters replaced]"
-            else "M\t" + $m end
-        else "O\t" end' "$path" 2> "$SCRATCH/transcript.err")" || read_failed=$?
+    tagged="$(jq -R -r "$TRANSCRIPT_JQ" "$path" 2> "$SCRATCH/transcript.err")" || read_failed=$?
     while IFS= read -r line; do
       [ -n "$line" ] || continue
       tag="${line%%$'\t'*}"; rest="${line#*$'\t'}"
@@ -579,13 +1201,64 @@ after_session() {
       printed+=("ran:      transcript could not be read (jq exit $read_failed): $(oneline "$(cat "$SCRATCH/transcript.err")")")
     fi
   fi
+  # The subagents' transcripts, counted apart: at most the first 200 in
+  # sorted order; a file that is not regular (a link is not followed) or
+  # that jq cannot read is counted as could not be read. Lines that did not
+  # parse are counted and not printed: the directory is the session's.
+  subdir="$CONFIG_DIR/projects/$slug/$UUID/subagents"
+  if [ ! -d "$subdir" ] || [ -L "$subdir" ]; then
+    append "ran-subagent-files: none (no directory at $subdir)"
+    printed+=("subagents: none (no directory at $subdir)")
+  else
+    shopt -s nullglob
+    files=("$subdir"/*.jsonl)
+    shopt -u nullglob
+    for f in "${files[@]}"; do
+      n_seen=$((n_seen + 1))
+      if [ "$n_seen" -gt "$SUB_BOUND" ]; then n_over=$((n_over + 1)); continue; fi
+      if [ -L "$f" ] || [ ! -f "$f" ] || [ ! -r "$f" ]; then n_unread=$((n_unread + 1)); continue; fi
+      if ! tagged="$(jq -R -r "$TRANSCRIPT_JQ" "$f" 2> /dev/null)"; then n_unread=$((n_unread + 1)); continue; fi
+      n_read=$((n_read + 1))
+      while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        tag="${line%%$'\t'*}"; rest="${line#*$'\t'}"
+        case "$tag" in
+          M) if [ -z "${s_count[$rest]+x}" ]; then s_order+=("$rest"); s_count[$rest]=0; fi
+             s_count[$rest]=$(( ${s_count[$rest]} + 1 )) ;;
+          W) s_without=$((s_without + 1)) ;;
+          N) s_notjson=$((s_notjson + 1)) ;;
+        esac
+      done <<< "$tagged"
+    done
+    for model in "${s_order[@]}"; do
+      append "ran-subagents: $model ${s_count[$model]}"
+      printed+=("subagents: $model x ${s_count[$model]}")
+    done
+    if [ "$s_without" -gt 0 ] || [ "$s_notjson" -gt 0 ]; then
+      append "ran-subagents: $s_without without model | $s_notjson not json"
+      printed+=("subagents: $s_without assistant lines without a model field, $s_notjson lines that did not parse")
+    fi
+    append "ran-subagent-files: $n_read read, $n_unread could not be read, $n_over over the $SUB_BOUND-file bound"
+    printed+=("subagents: $n_read files read, $n_unread could not be read, $n_over over the $SUB_BOUND-file bound")
+  fi
+  append "ran-source: the session's own transcripts; a claim by the session, not an observation"
   echo "session:  exit $SESSION_EXIT"
   for i in "${printed[@]}"; do printf '%s\n' "$i"; done
   echo "record:   $REC ($N_APPENDED lines appended)"
 }
 
 # ---- the run --------------------------------------------------------------
-check_tree  # 4.1 step 7, before any probe
+check_tree  # before any probe and before the opening
+clear_probe_records  # at the start: a killed launcher's probe record is an open record (4.4)
+if ! $PROBE_ONLY; then
+  read_registration   # 4.1 step 2
+  read_declaration    # 4.1 step 3
+  run_opening         # 4.1 step 4
+  OPEN_END="$(date +%s)"
+  STEP=""
+  say "== gate: $VERDICT"
+  if [ "$VERDICT_EXIT" -ne 0 ]; then exit "$VERDICT_EXIT"; fi
+fi
 echo "order:    ${ORDER//,/, }"
 probe_models
 if [ -z "$LAUNCH_MODEL" ]; then
@@ -596,7 +1269,7 @@ if $PROBE_ONLY; then
   echo "launch:   (probe only; $LAUNCH_MODEL is available)"
   exit 0
 fi
-write_record_and_pointer  # 4.3 steps 1 to 3, before the launch
+write_record_and_pointer  # the saved opening, the record, the pointer
 echo "launch:   $LAUNCH_MODEL, session $UUID"
 echo "record:   $REC"
 run_session

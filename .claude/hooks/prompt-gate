@@ -1,16 +1,141 @@
-#!/usr/bin/env bash
-# UserPromptSubmit hook: refuse every prompt while the opening's verdict is
-# not "open". Exit 2 blocks the prompt; stderr is the message shown to you.
-# The verdict is the one .claude/hooks/session-start wrote for this repo,
-# named by the basename of CLAUDE_PROJECT_DIR, which Claude Code sets for
-# every hook command. A missing or unreadable verdict is a refusal, and so
-# is an unset CLAUDE_PROJECT_DIR: a gate that cannot decide stays shut.
-if [ -z "${CLAUDE_PROJECT_DIR:-}" ]; then
-  echo "Session gate -- CLAUDE_PROJECT_DIR is not set. Fix it in your terminal, then /exit and start claude again." >&2
+#!/bin/bash -p
+# UserPromptSubmit hook: pass a prompt only in a session that
+# bin/scaffold-launch opened, whose opening was open, whose launch has not
+# ended, and whose opening started since the machine last booted and no
+# more than 8 hours ago (docs/specs/opening-before-the-session.md, 4.5).
+# Exit 2 refuses the prompt; stderr is the reason shown to the operator.
+#
+# It takes no arguments, writes nothing, and reads nothing from the
+# environment but HOME and XDG_STATE_HOME. The session is the session_id
+# Claude Code gives on standard input; the record is
+#   <state>/scaffolding/launch/<any repo>/<session_id>.record
+# written by the launcher before the session started. No pointer file, no
+# project directory and no other variable is read: a gate that cannot
+# decide stays shut.
+#
+# Register it with "onFailure": "block", so a gate that cannot start
+# refuses the prompt too (Claude Code 2.1.295 or later).
+#
+# In the opening's last hour a pass also prints one JSON object on
+# standard output: systemMessage (a warning Claude Code shows the
+# operator) and additionalContext (added to the session's context), the
+# same line in both.
+#
+# The boot-time file's path is written once, on the next line, and
+# nowhere else in this file: the suites replace that one literal to
+# choose a boot time.
+STAT=/proc/stat
+MAX_AGE=28800
+LAST_HOUR=3600
+
+refuse() {
+  echo "Session gate -- $1. /exit, then open the session with bin/scaffold-launch." >&2
   exit 2
+}
+
+# ---- rule 1: the session id --------------------------------------------
+command -v jq > /dev/null 2>&1 || refuse "no session id could be read (jq is not on PATH)"
+input="$(cat)"
+if ! printf '%s' "$input" | jq -es 'length == 1 and (.[0] | type) == "object"' > /dev/null 2>&1; then
+  refuse "no session id could be read (standard input is not one JSON object)"
 fi
-V="${XDG_STATE_HOME:-$HOME/.local/state}/scaffolding/$(basename "$CLAUDE_PROJECT_DIR").verdict"
-read -r verdict 2>/dev/null < "$V" || verdict="blocked: no verdict -- the opening never ran"
-case "$verdict" in open:*) exit 0 ;; esac
-echo "Session gate -- ${verdict}. Fix it in your terminal, then /exit and start claude again." >&2
-exit 2
+sid="$(printf '%s' "$input" | jq -r '.session_id | if type == "string" then . else "" end' 2> /dev/null)"
+UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+[[ "$sid" =~ $UUID_RE ]] || refuse "no session id could be read (session_id is not a lower-case uuid)"
+
+# ---- rules 2 and 3: the record -----------------------------------------
+STATE="${XDG_STATE_HOME:-${HOME:-}/.local/state}/scaffolding"
+shopt -s nullglob
+paths=("$STATE"/launch/*/"$sid".record)
+shopt -u nullglob
+if [ "${#paths[@]}" -eq 0 ]; then
+  refuse "this session has no launch record: it was not opened by bin/scaffold-launch"
+fi
+if [ "${#paths[@]}" -gt 1 ]; then
+  refuse "this session's launch record could not be read (${#paths[@]} paths)"
+fi
+REC="${paths[0]}"
+if [ -L "$REC" ] || [ ! -f "$REC" ]; then
+  refuse "this session's launch record could not be read (not a regular file)"
+fi
+if [ ! -r "$REC" ] || ! rec="$(cat -- "$REC" 2> /dev/null)"; then
+  refuse "this session's launch record could not be read (unreadable)"
+fi
+
+# A line "begins" with a prefix, and that is the whole of the match: the
+# launcher writes no value that holds a newline before `ended:`.
+count_prefix() {  # $1 prefix -> the number of the record's lines that begin with it
+  local n=0 l
+  while IFS= read -r l || [ -n "$l" ]; do
+    case "$l" in "$1"*) n=$((n + 1)) ;; esac
+  done <<< "$rec"
+  printf '%s' "$n"
+}
+value_of() {  # $1 prefix -> the rest of the first line that begins with it
+  local l
+  while IFS= read -r l || [ -n "$l" ]; do
+    case "$l" in "$1"*) printf '%s' "${l#"$1"}"; return 0 ;; esac
+  done <<< "$rec"
+  return 1
+}
+DIGITS_RE='^[1-9][0-9]{0,11}$'
+
+# ---- rule 4: an ended launch -------------------------------------------
+if [ "$(count_prefix 'ended: ')" -gt 0 ]; then
+  refuse "this session's launch ended ($(value_of 'ended: ')); a resumed session is opened as a new one"
+fi
+
+# ---- rule 5: the record's time, T --------------------------------------
+has_opening="$(count_prefix 'opening: ')"
+T=""
+if [ "$has_opening" -gt 0 ]; then
+  if [ "$(count_prefix 'opening-epoch: ')" -eq 1 ]; then T="$(value_of 'opening-epoch: ')"; fi
+else
+  # a record from before this release carries no epoch: its file's time
+  T="$(stat -c %Y -- "$REC" 2> /dev/null)"
+fi
+[[ "$T" =~ $DIGITS_RE ]] || refuse "this session's launch record carries no readable time"
+
+# ---- rule 6: the boot --------------------------------------------------
+B=""; nb=0
+if [ -f "$STAT" ] && [ -r "$STAT" ]; then
+  while IFS= read -r l || [ -n "$l" ]; do
+    case "$l" in "btime "*) nb=$((nb + 1)); B="${l#btime }" ;; esac
+  done < "$STAT"
+fi
+if [ "$nb" -ne 1 ] || ! [[ "$B" =~ $DIGITS_RE ]]; then
+  refuse "the machine's boot time could not be read ($STAT)"
+fi
+if [ "$T" -lt "$B" ]; then
+  refuse "this session was launched before the machine's last boot (opening $T, boot $B)"
+fi
+
+# ---- rule 7: the age ---------------------------------------------------
+N="$(date +%s 2> /dev/null)"
+[[ "$N" =~ $DIGITS_RE ]] || refuse "the clock could not be read"
+if [ "$T" -gt $((N + 300)) ]; then
+  refuse "this session's opening is dated in the future (opening $T, now $N)"
+fi
+AGE=$((N - T))
+if [ "$AGE" -gt "$MAX_AGE" ]; then
+  refuse "this session's opening is older than 8 hours (opening $T, now $N, $AGE s)"
+fi
+
+# ---- rules 8 and 9: the opening ----------------------------------------
+# Rule 8: no `opening: ` line at all is a record written by a launcher
+# before this release, for a session open when this gate arrived. It
+# passes, under rules 6 and 7 above.
+if [ "$has_opening" -gt 0 ] && [ "$(count_prefix 'opening: open:')" -eq 0 ]; then
+  refuse "this session's record carries no open opening"
+fi
+
+# ---- rule 10: pass, and the last hour ----------------------------------
+LEFT=$((MAX_AGE - AGE))
+if [ "$LEFT" -le "$LAST_HOUR" ]; then
+  M=$((LEFT / 60))
+  MSG="Session gate -- this session's opening expires in $M minutes; after that every prompt is refused. Begin the closeout now: finish, hand over the commits, /exit."
+  # A failed print must not change the exit: any exit but 0 would refuse
+  # the prompt under onFailure: block.
+  jq -n --arg m "$MSG" '{systemMessage: $m, hookSpecificOutput: {hookEventName: "UserPromptSubmit", additionalContext: $m}}' || true
+fi
+exit 0

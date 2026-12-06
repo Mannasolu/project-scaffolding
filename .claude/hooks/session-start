@@ -1,54 +1,29 @@
-#!/usr/bin/env bash
-# SessionStart hook: the session opening, run by Claude Code instead of
-# pasted by hand. Its stdout goes into Claude's context. It also writes the
-# gate verdict that .claude/hooks/prompt-gate enforces on every prompt.
+#!/bin/bash -p
+# SessionStart hook: print the opening that bin/scaffold-launch ran before
+# this session started (docs/specs/opening-before-the-session.md, 4.6).
+# Its stdout goes into Claude's context.
 #
-# Usage:  session-start --reader <path>
-#         session-start --no-reader
+# It takes no arguments, writes nothing, runs no fetch and no reader, and
+# always exits 0: a SessionStart hook cannot block, and the gate
+# (.claude/hooks/prompt-gate) is what refuses. The session is the
+# session_id Claude Code gives on standard input; the saved opening is
+#   <state>/scaffolding/launch/<any repo>/<session_id>.opening
+# and it is printed only when its sha256 equals the `opening-file:` line
+# of the record beside it. It reads nothing from the environment but HOME
+# and XDG_STATE_HOME.
 #
-# The repo is CLAUDE_PROJECT_DIR, which Claude Code sets for every hook
-# command. Its basename is the repo's name -- under the method's filesystem
-# convention (~/<repo-name>/, one directory per remote, name matching the
-# remote) it is the name a reader registers. Unset or empty, the hook
-# prints its reason to stderr and exits 1 before writing anything; the gate
-# then finds no verdict and refuses.
-#
-# --reader <path> runs the operator's reader as `<path> --sweep --repo
-# <repo>`. The gate opens only on a reader exit the allowlist names -- 0
-# (clean), 1 (findings) or 2 (unknowns) -- after a clean fetch with nothing
-# behind upstream. Every other outcome blocks: a failed fetch, a branch
-# behind its upstream, and any other reader exit, named where the reader's
-# contract names it (3: this opening's sweep produced no report of its own;
-# 64: usage, this repo is not registered with the reader, or wrong home
-# until the reader moves that to 78; 78: wrong home; 126 and 127: the
-# reader is not executable or not found) and as "unnamed" otherwise.
-#
-# --no-reader is for a repo with no reader, such as one started from the
-# public export: the reader step prints "none configured" and the gate
-# opens on the fetch alone.
-#
-# Neither flag, both flags, an unknown argument, or --reader with no path
-# blocks the gate with "no reader configured": a gate that cannot decide
-# stays shut. No environment variable names the reader; the argument in
-# the project's own .claude/settings.json does.
-#
-# The verdict is written "blocked" first, so a hook that dies or times out
-# leaves the gate shut (scaffolding items 86 and 87). The reader bounds its
-# own sweep, so it gets no outer timeout; the fetch is bounded here.
-#
-# Registration, in the project's .claude/settings.json (never synced: the
-# reader's path is the operator's). With a reader, replace --no-reader by
-# --reader "<path>":
+# Registration, in the project's .claude/settings.json (or the same two
+# scripts from root-owned copies in a managed file):
 #
 #   "hooks": {
 #     "SessionStart": [
 #       {
-#         "matcher": "startup|resume|clear",
+#         "matcher": "startup|resume|clear|fork",
 #         "hooks": [
 #           {
 #             "type": "command",
-#             "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/session-start --no-reader",
-#             "timeout": 420
+#             "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/session-start",
+#             "timeout": 30
 #           }
 #         ]
 #       }
@@ -58,75 +33,105 @@
 #         "hooks": [
 #           {
 #             "type": "command",
-#             "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/prompt-gate"
+#             "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/prompt-gate",
+#             "timeout": 30,
+#             "onFailure": "block"
 #           }
 #         ]
 #       }
 #     ]
 #   }
-set -uo pipefail
+NARGS=$#
 
-if [ -z "${CLAUDE_PROJECT_DIR:-}" ]; then
-  echo "session-start: CLAUDE_PROJECT_DIR is not set" >&2
-  exit 1
+finish() {
+  if [ "$NARGS" -gt 0 ]; then
+    echo "== note: this hook takes no arguments; $NARGS given in its registration are ignored (the reader is declared in .claude/opening.conf)"
+  fi
+  exit 0
+}
+
+# ---- rule 1: the session id --------------------------------------------
+if ! command -v jq > /dev/null 2>&1; then
+  echo "== opening: this hook could not read its session id (jq is not on PATH); the gate will refuse every prompt"
+  finish
 fi
-REPO="$(basename "$CLAUDE_PROJECT_DIR")"
-STATE="${XDG_STATE_HOME:-$HOME/.local/state}/scaffolding"
-VERDICT="${STATE}/${REPO}.verdict"
-mkdir -p "$STATE" || exit 1
-echo "blocked: the opening did not finish" > "$VERDICT"
-
-# Exactly one of --reader <path>, --no-reader. Anything else is "bad".
-MODE=""; READER=""
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --reader)
-      if [ -n "$MODE" ] || [ $# -lt 2 ]; then MODE=bad; break; fi
-      case "$2" in ""|--*) MODE=bad; break ;; esac
-      MODE=reader; READER="$2"; shift 2 ;;
-    --no-reader)
-      if [ -n "$MODE" ]; then MODE=bad; break; fi
-      MODE=none; shift ;;
-    *) MODE=bad; break ;;
-  esac
-done
-
-cd "$CLAUDE_PROJECT_DIR" || exit 1
-
-echo "== repo"
-git status -sb | head -1
-git log --oneline -1
-
-echo "== fetch"
-GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o BatchMode=yes' timeout -k 5 60 git fetch --quiet </dev/null; fetch=$?
-echo "fetch exit: ${fetch} (124 is a timeout, 137 a kill after it)"
-behind=$(git rev-list --count HEAD..@{u} 2>&1); echo "behind upstream: ${behind}"
-
-m=""; why=""
-case "$MODE" in
-  reader)
-    echo "== reader"
-    "$READER" --sweep --repo "$REPO"; m=$?
-    echo "reader exit: ${m}"
-    case "$m" in
-      3)       why="this opening's sweep produced no report of its own" ;;
-      64)      why="usage, this repo is not registered with the reader, or wrong home until the reader moves that to 78" ;;
-      78)      why="wrong home" ;;
-      126|127) why="the reader ${READER} is not executable or not found" ;;
-      0|1|2)   why="" ;;
-      *)       why="unnamed exit" ;;
-    esac ;;
-  none) echo "== reader: none configured (--no-reader)" ;;
-  *)    echo "== reader: not configured" ;;
-esac
-
-if   [ "$MODE" = bad ] || [ -z "$MODE" ]; then v="blocked: no reader configured -- register the hook with --reader <path> or --no-reader in .claude/settings.json"
-elif [ "$fetch" -ne 0 ];  then v="blocked: fetch exit ${fetch}"
-elif [ "$behind" != 0 ];  then v="blocked: behind upstream (${behind}) -- pull in your terminal with the line in PROJECT-INSTRUCTIONS.md, Claude Code sessions"
-elif [ -n "$why" ];       then v="blocked: reader exit ${m} -- ${why}"
-elif [ "$MODE" = none ];  then v="open: no reader"
-else                           v="open: reader exit ${m}"
+input="$(cat)"
+if ! printf '%s' "$input" | jq -es 'length == 1 and (.[0] | type) == "object"' > /dev/null 2>&1; then
+  echo "== opening: this hook could not read its session id (standard input is not one JSON object); the gate will refuse every prompt"
+  finish
 fi
-echo "$v" > "$VERDICT"
-echo "== gate: ${v}"
-exit 0
+sid="$(printf '%s' "$input" | jq -r '.session_id | if type == "string" then . else "" end' 2> /dev/null)"
+UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+if ! [[ "$sid" =~ $UUID_RE ]]; then
+  echo "== opening: this hook could not read its session id (session_id is not a lower-case uuid); the gate will refuse every prompt"
+  finish
+fi
+source="$(printf '%s' "$input" | jq -r '.source | if type == "string" then . else "" end' 2> /dev/null)"
+case "$source" in startup|resume|clear|compact|fork) ;; *) source=unknown ;; esac
+
+STATE="${XDG_STATE_HOME:-${HOME:-}/.local/state}/scaffolding"
+shopt -s nullglob
+openings=("$STATE"/launch/*/"$sid".opening)
+records=("$STATE"/launch/*/"$sid".record)
+shopt -u nullglob
+
+regular() { [ -f "$1" ] && [ ! -L "$1" ]; }
+has_line() {  # $1 file, $2 prefix: some line of the file begins with it
+  local l
+  while IFS= read -r l || [ -n "$l" ]; do
+    case "$l" in "$2"*) return 0 ;; esac
+  done < "$1"
+  return 1
+}
+value_of() {  # $1 file, $2 prefix -> the rest of the first such line
+  local l
+  while IFS= read -r l || [ -n "$l" ]; do
+    case "$l" in "$2"*) printf '%s' "${l#"$2"}"; return 0 ;; esac
+  done < "$1"
+  return 1
+}
+
+# ---- rules 2 to 4: a saved opening -------------------------------------
+if [ "${#openings[@]}" -gt 1 ]; then
+  echo "== opening: the saved opening for session $sid could not be read (${#openings[@]} paths)"
+  finish
+fi
+if [ "${#openings[@]}" -eq 1 ]; then
+  O="${openings[0]}"
+  R="${O%.opening}.record"
+  if ! regular "$O" || [ ! -r "$O" ]; then
+    echo "== opening: the saved opening for session $sid could not be read (not a regular file)"
+    finish
+  fi
+  if ! regular "$R" || [ ! -r "$R" ]; then
+    echo "== opening: the saved opening for session $sid could not be read (no record beside it)"
+    finish
+  fi
+  want="$(value_of "$R" 'opening-file: ')"
+  got="$(sha256sum < "$O" 2> /dev/null)"; got="${got%% *}"
+  if [ -z "$want" ] || [ -z "$got" ] || [ "$want" != "$got" ]; then
+    echo "== opening: the saved opening for session $sid does not match its record; do not rely on it"
+    finish
+  fi
+  cat -- "$O"
+  echo "== shown: source $source"
+  if has_line "$R" 'ended: '; then
+    echo "== note: this session's launch ended ($(value_of "$R" 'ended: ')); the gate refuses a resumed session"
+  fi
+  finish
+fi
+
+# ---- rules 5 to 7: no saved opening ------------------------------------
+if [ "${#records[@]}" -eq 1 ] && regular "${records[0]}" && [ -r "${records[0]}" ]; then
+  R="${records[0]}"
+  if has_line "$R" 'probe-of: '; then
+    echo "== opening: a launcher probe; nothing to show"
+    finish
+  fi
+  if ! has_line "$R" 'opening: '; then
+    echo "== opening: this session was opened before this release; its opening ran in the session, under the earlier hook"
+    finish
+  fi
+fi
+echo "== opening: none for session $sid -- it was not opened by bin/scaffold-launch; the gate refuses every prompt. /exit, then open it with the launcher."
+finish

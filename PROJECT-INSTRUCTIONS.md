@@ -5,7 +5,7 @@
 > to you goes in OPERATOR-PROFILE.md; anything specific to this project goes in
 > PROJECT-PROFILE.md. Paste all three into the AI project's Instructions field.
 >
-> **Version:** see `VERSION`. Run `bin/scaffold-update` to check for a newer one.
+> **Version:** see `VERSION`. Run `bin/scaffold-update --check` in your terminal to see whether a newer one exists.
 
 ## How to respond
 
@@ -197,34 +197,44 @@ is lost.
 
 ## Claude Code sessions
 
-A working session may run in Claude Code inside the repo. There the opening
-has already run before the first prompt: `.claude/hooks/session-start`
-printed the repo state, the fetch and the reader's report into context, and
-`.claude/hooks/prompt-gate` refuses every prompt while that opening is
-blocked. Judge the report before any work. The brief's "Opening the next
-chat" block is for a claude.ai chat (its route B); do not run it in Claude
-Code.
+A working session may run in Claude Code inside the repo. Its opening ran
+before it started: `bin/scaffold-launch` ran the repo read, the fetch, the
+reader's sweep, the project's own check and the filing of inbound letters
+in the operator's terminal, and opened the session only on an open verdict.
+`.claude/hooks/session-start` printed that opening's saved text into
+context; `.claude/hooks/prompt-gate` refuses every prompt in a session the
+launcher did not open, in one whose launch has ended, and in one whose
+opening is more than 8 hours old or from before the machine's last boot;
+the opening's "good until" line gives the time. In the opening's last hour
+the gate adds a line to context at each prompt, and shows it to the
+operator: begin the closeout then. A background agent that reports after
+the time is refused as any prompt is. Judge the report before any work.
+The brief's "Opening the next chat" block is for a claude.ai chat (its
+route B); do not run it in Claude Code.
 
 **When the opening is blocked behind upstream,** bring the repo
-current in your terminal, from the repo's directory, then `/exit` and
-open the session again:
+current in your terminal, from the repo's directory, then run the
+launcher again:
 
     if GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o BatchMode=yes' timeout -k 5 120 git pull </dev/null; then echo "pull: ok"; else rc=$?; echo "pull exit: $rc (124 is a timeout, 137 a kill after it)"; (exit "$rc"); fi
 
-**The session is opened by `bin/scaffold-launch`.** It probes the
-project's model order, opens the session on the first available model
-and writes a record under the state directory the opening gate owns:
+**The session is opened by `bin/scaffold-launch`.** It runs the
+opening, probes the project's model order, opens the session on the
+first available model and writes a record under the state directory the
+opening gate reads:
 the model opened, before the session starts, and the models that
 answered, from the transcript, after it ends. The session log quotes
 the record, never recall; inside the session the record is
 `${XDG_STATE_HOME:-$HOME/.local/state}/scaffolding/launch/<repo>/$CLAUDE_CODE_SESSION_ID.record`.
 
-**The first message.** The operator's first message may be only `start`.
-Take it as: this is the session named in the brief's "Opening the next chat
---" heading. Judge the opening's report first, then begin the brief's
-"Single next step", within its "Order of work across projects". Say in one
-line which session and which step you are taking, then do it. Do not ask
-what to do; the brief says.
+**The first message.** The operator's first message may be `start`, alone
+or followed by text. Take `start` as: this is the session named in the
+brief's "Opening the next chat --" heading. Judge the opening's report
+first, then begin the brief's "Single next step", within its "Order of
+work across projects". Text after `start` is what the brief's entry told
+the operator to type; use it in that step. It does not replace the step.
+Say in one line which session and which step you are taking, then do it.
+Do not ask what to do; the brief says.
 
 **Who does what.** Reads, checks and suites are the agent's. Commits and
 pushes are handed over to the operator as one command each, machine
@@ -244,7 +254,8 @@ PROJECT-INSTRUCTIONS.md, PROJECT-PROFILE.md and the brief, so a session in the
 repo reads them live). The opening hook and its gate,
 `.claude/hooks/session-start` and `.claude/hooks/prompt-gate`, are
 upstream-owned and synced; the project's own `.claude/settings.json` registers
-them and is never synced.
+them and is never synced, and neither is `.claude/opening.conf` beside it,
+the project's declaration of what its opening runs.
 
 **Templates under `docs/` -- upstream-owned, synced, at the same path in
 every project:** `docs/planning/handoff-brief-TEMPLATE.md`,

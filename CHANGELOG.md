@@ -6,6 +6,114 @@ Versions are stamped in `VERSION`. Downstream projects check with
 Each entry names the rule **and the cost that produced it**. A rule without its
 cost gets deleted later by someone who doesn't know why it's there.
 
+## 1.17.0
+
+**Upgrade note: what a project does on receiving this release.** Three
+steps, in your terminal, between sessions (the migration; your receipt
+carries each as a command):
+
+1. Sync: `bin/scaffold-update`. It delivers the new `bin/scaffold-launch`
+   and both hooks.
+2. Write `.claude/opening.conf` (one line, `reader: <path>` or `reader:
+   none`; add `check: <path>` for a check of your own), and replace the
+   `hooks` block in `.claude/settings.json` with the block below.
+3. Commit the sync, the declaration and the block together; then open the
+   next session with `bin/scaffold-launch`.
+
+Until step 3 the launcher exits 78 and says which file it refused. A
+session the earlier launcher opened may stay open through the sync and
+goes on to its closeout, while its launch is under 8 hours old. A session
+started with plain `claude` is refused at its next prompt: `/exit` it
+before the sync. PROJECT-INSTRUCTIONS.md changed, so a claude.ai Project's
+Instructions field is re-pasted.
+
+The block:
+
+    "hooks": {
+      "SessionStart": [
+        {
+          "matcher": "startup|resume|clear|fork",
+          "hooks": [
+            {
+              "type": "command",
+              "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/session-start",
+              "timeout": 30
+            }
+          ]
+        }
+      ],
+      "UserPromptSubmit": [
+        {
+          "hooks": [
+            {
+              "type": "command",
+              "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/prompt-gate",
+              "timeout": 30,
+              "onFailure": "block"
+            }
+          ]
+        }
+      ]
+    }
+
+- **The opening runs before the session, in your terminal.**
+  `bin/scaffold-launch` runs the repo read, a bounded fetch, the reader's
+  sweep, one check the project may declare, and the filing of inbound
+  letters, and opens a session only on an open verdict. Exit 76: the
+  opening is blocked, with its reason as the last line. Exit 77: letters
+  were filed; commit them with the lines printed and run it again. Exit
+  78: the registration, a settings file read with it, or
+  `.claude/opening.conf` is unusable.
+  *Cost: the opening ran inside the session, where a sandboxed agent has
+  no SSH key, no network and no socket; there the fetch and the sweep
+  fail, and the gate then enforced whatever verdict an earlier session
+  left.*
+- **`.claude/hooks/session-start` prints and writes nothing.** It prints
+  the opening the launcher saved for its own session id, checked by hash
+  against the launch record. It takes no arguments; the reader is declared
+  in `.claude/opening.conf`.
+- **`.claude/hooks/prompt-gate` reads the session's own launch record.**
+  It refuses a session with no record (one started with plain `claude`),
+  one whose launch has ended (a plain resume), one whose opening is more
+  than 8 hours old, and one from before the machine's last boot. In an
+  opening's last hour it passes each prompt and warns you and the session
+  to begin the closeout. Registered with `"onFailure": "block"`, a gate
+  that cannot start refuses the prompt too; that needs Claude Code 2.1.295
+  or later, and the launcher refuses an earlier version.
+  *Cost: one verdict file per repo let one session's unfinished opening
+  shut another's gate; a gate that failed to start let the prompt through;
+  and two sessions ran with no launch record and nothing said so.*
+- **`.claude/opening.conf`,** the project's own, never synced, read from
+  `HEAD`: `reader:` (a path, or `none`), and optionally `check:`,
+  `check-bound:` and `check-blocks:` for one check of the project's own,
+  run bounded at a clean tree. A check exit of 124 or above always blocks.
+- **The launch record gains the opening's lines** (`opening:`,
+  `opening-epoch:`, `fetch:`, `reader-exit:`, `check-exit:`, `letters:`,
+  `opening-file:` and more), **and the subagents' models,** counted apart
+  (`ran-subagents:`), with `ran-source:` naming every `ran:` line as the
+  session's claim.
+- **Refused after `--`:** `--bare`, `--safe-mode`, `--restricted`,
+  `--setting-sources`, `--settings` and `--init-only`, each of which can
+  open a session with a record and no gate. `SCAFFOLD_LAUNCH_STATE` is
+  retired; the state directory is
+  `${XDG_STATE_HOME:-$HOME/.local/state}/scaffolding` for the launcher and
+  both hooks.
+- `bin/scaffold-init` writes the block above and `.claude/opening.conf` in
+  a new project's first commit.
+- `PROJECT-INSTRUCTIONS.md`, "Claude Code sessions": the opening as it now
+  runs; a first message of `start` followed by text (the text is what the
+  brief's entry told the operator to type); the header's version line and
+  `CLOSEOUT-RITUAL.md` both say `bin/scaffold-update --check`, and to apply
+  a sync in your terminal, between sessions.
+- `docs/planning/handoff-brief-TEMPLATE.md`, route A: what the launcher
+  now does before the session, and the 8 hours.
+
+Not in this release: carrying one conversation past 8 hours; refusing a
+second session in the same tree; a wrapper for network calls that are not
+git's. The gate's transition rule (a record from before this release
+passes until it ends) is removed in the first release after every project
+has migrated.
+
 ## 1.16.3
 
 **Upgrade note: what a project does on receiving this release.** Its next

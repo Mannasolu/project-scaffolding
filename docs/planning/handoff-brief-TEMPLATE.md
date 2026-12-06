@@ -45,15 +45,20 @@ Closed this session: <numbers>, or none.
 ## Opening the next chat -- [project] session [NNN+1] <!-- required -->
 
 **Route A -- Claude Code.** The launcher refuses a tree with uncommitted
-changes (commit first), probes the project's model order (printed as
-`order:`), one short turn each, and opens the session on the first that
-answers; with none it exits 75 and the work waits. The screen shows the
-probes, the model opened, the record's path, then the banner and an
-empty prompt; the opening hook's output goes into the session, not onto
-the screen. The gate refuses with a reason while the opening is blocked:
-fix the cause in your terminal, `/exit`, and start again. End with
-`/exit` after the closeout's last commit; the launcher then prints the
-models that answered, from the transcript.
+changes (commit first), then runs the opening in your terminal: the
+repo's state, a fetch, the reader's sweep (the screen may sit for some
+minutes; it says how long), the project's own check, and any inbound
+letters. A blocked opening stops there with its reason; letters it filed
+stop there with the lines that stage and commit them. Run the launcher
+again after either. Then it probes the project's model order and opens
+the session on the first that answers; with none it exits 75 and the
+work waits. The session shows the same opening to the agent. An opening
+holds for 8 hours from its start, and until the machine restarts; the
+launcher prints the time. In its last hour the gate warns you and the
+session at each prompt to begin the closeout. After it the gate refuses
+every prompt: `/exit` and run the launcher again. End with `/exit` after
+the closeout's last commit; the launcher then prints the models that
+answered.
 
 In your terminal:
 
