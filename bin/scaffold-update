@@ -54,6 +54,7 @@ SYNCED=(
   .claude/hooks/session-start
   .claude/hooks/prompt-gate
   CLAUDE.md
+  AGENTS.md
   docs/specs/component-spec-TEMPLATE.md
   docs/decisions/adr-TEMPLATE.md
   docs/session-logs/session-log-000-TEMPLATE.md

@@ -6,6 +6,53 @@ Versions are stamped in `VERSION`. Downstream projects check with
 Each entry names the rule **and the cost that produced it**. A rule without its
 cost gets deleted later by someone who doesn't know why it's there.
 
+## 1.18.0
+
+**Upgrade note: what a project does on receiving this release.**
+
+1. Sync: `bin/scaffold-update`. It delivers the new `AGENTS.md`, a rebuilt
+   `PROJECT-INSTRUCTIONS.md`, a new `CLAUDE.md` and the new brief template.
+2. Move any project-specific lines out of `CLAUDE.md` into
+   `PROJECT-PROFILE.md`.
+3. Rewrite `PROJECT-PROFILE.md` and the brief to the budget:
+   - the three instruction files under 3,000 words together;
+   - the brief under 150 lines;
+   - every open item moved to `docs/planning/backlog.md`, each number once
+     on the brief's Closed line.
+4. Commit; then re-paste any claude.ai Project's Instructions field.
+
+**The rules rebuilt around hard lines.** `PROJECT-INSTRUCTIONS.md` now opens
+with a two-question test. Can the result be taken back? Does it touch a hard
+line? The hard lines:
+
+- credentials and signing keys;
+- deleting the only copy of data;
+- money or outside commitments;
+- personal data leaving the operator's machines;
+- widening access;
+- anything else that cannot be undone.
+
+Work that can be undone goes ahead without stopping for the operator. A
+session that declines work quotes the rule and names its hard line. *Cost:*
+months of careful-path stops on work that a revert would have undone. The
+instruction files had reached about 10,700 words, past the size the agent
+warns at, and the operator's attention went to reversible steps.
+
+**Bots and agents.** The two are defined; the upstream project heads them;
+another project asks for one by letter; and each has an entry in a
+registry. *Cost:* automation that each project created alone, and could not
+be seen as a whole.
+
+**Portability.** `AGENTS.md` is the root file most coding agents read, and
+`CLAUDE.md` imports it. Every vendor-specific piece is listed as an
+adapter. *Cost:* a method that would stop if its one vendor were
+unavailable.
+
+**The brief holds state, order and next step only.** Open items live in
+`docs/planning/backlog.md`, and a new project's init writes that file.
+*Cost:* briefs of over 1,000 lines, mostly open items that no scheduled
+session acted on.
+
 ## 1.17.0
 
 **Upgrade note: what a project does on receiving this release.** Three

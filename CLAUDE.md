@@ -1,13 +1,11 @@
-# Claude Code -- this repo
+@AGENTS.md
+
+Claude-only (an adapter; see PROJECT-INSTRUCTIONS.md, "Portability"):
+Claude Code loads these files live instead of reading them by hand.
 
 @PROJECT-INSTRUCTIONS.md
 @PROJECT-PROFILE.md
 @docs/planning/handoff-brief.md
 
-The operator profile is imported by the user-level `~/.claude/CLAUDE.md`
-on the machine that carries it; on a machine without that import, add
-`@<path to your OPERATOR-PROFILE.md>` there, not here, so a project's
-stamped copy never shadows the live one. What a session does at its
-opening and on a first message of `start` is in PROJECT-INSTRUCTIONS.md,
-"Claude Code sessions". Anything this project adds for its sessions goes
-in PROJECT-PROFILE.md, which is imported above.
+The live operator profile is imported by the user-level `~/.claude/CLAUDE.md`,
+not here, so a project's stamped copy never shadows it.
