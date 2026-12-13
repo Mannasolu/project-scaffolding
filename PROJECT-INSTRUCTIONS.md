@@ -139,7 +139,8 @@ around it:
 - The agent policy, and the sandbox runtime under it.
 - Subagents used for cold reviews.
 
-A trigger or a scheduler is never a vendor feature. An agent is called
+A trigger or a scheduler may be a vendor feature when its work lands in
+git and a path around it exists. An agent is called
 through one adapter command, which tries an ordered list of providers.
 
 ## Claude Code sessions

@@ -6,6 +6,33 @@ Versions are stamped in `VERSION`. Downstream projects check with
 Each entry names the rule **and the cost that produced it**. A rule without its
 cost gets deleted later by someone who doesn't know why it's there.
 
+## 1.19.2
+
+**Upgrade note:** `bin/scaffold-update`, commit, then re-paste the
+claude.ai Instructions field: `PROJECT-INSTRUCTIONS.md` changed.
+
+**A trigger or a scheduler may be a vendor feature when its work lands in
+git and a path around it exists** (`PROJECT-INSTRUCTIONS.md`,
+"Portability"; the operator, scaffolding 061). It replaces "A trigger or
+a scheduler is never a vendor feature."
+
+**The cost that produced it.** Scaffolding 061 built the cloud work agent
+by hand under the old sentence: a workflow, two fixed scripts and a
+real-agent proof. Two cold reviews each found a defect that mattered (an
+agent whose writes were approved outside its checkout; a `bin/` path
+allowed by any mention in a backlog item's prose; a step that would run
+a hook the agent had written). That is the running cost of owning a
+security pipeline, for one person. A vendor's scheduler does the same
+job with no build, and what it produces is a branch and a pull request,
+which are in git whoever triggered them.
+
+**The two conditions are the rule.** The work lands in git, so nothing
+is held by the vendor. And a path around exists: here, the workflow
+built in 061 (`.github/workflows/agent-work.yml`), kept switched off.
+The rest of the paragraph stands: everything tied to one vendor is an
+adapter, listed, with a path around it, and an agent is called through
+one adapter command.
+
 ## 1.19.1
 
 **Upgrade note:** `bin/scaffold-update`, commit. No re-paste: no
