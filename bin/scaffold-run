@@ -1,0 +1,341 @@
+#!/usr/bin/env bash
+# Run one command in your terminal and record it, so a session reads the
+# record instead of a paste (ADR-018, decision 5; docs/specs/automation.md,
+# 4.2).
+#
+# Usage: bin/scaffold-run [--echo] -- <command> [arguments...]
+#
+# A COMPOUND COMMAND GOES INSIDE ONE SHELL WORD. The calling shell splits
+# at `&&`, `;` and `|` before this tool runs, so written bare only the first
+# part is recorded:
+#   bin/scaffold-run -- bash -c '<commands>'
+#
+# WHERE IT IS USED. On the machine whose state directory the session can
+# read. A command for another machine, or for a chat that cannot read this
+# one's files, is pasted as before. Not for full-screen programs, and not
+# for bin/scaffold-launch (its session is not a command's output).
+#
+# The record is read at .../scaffolding/runs/<repo>/, where the file
+# `latest` names the newest finished record.
+#
+# The command runs under script(1), which gives it a terminal of its own:
+# a prompt that reads the terminal (sudo, an SSH passphrase) works, and what
+# is typed at a no-echo prompt is not recorded, because only output is
+# logged. The terminal shows the output as it comes.
+#
+# WHAT IS TYPED, AND --echo.
+# Without --echo the command's terminal starts with echo off, and while it
+# stays off nothing you type is in the record: not a password, not keys
+# typed ahead of its prompt, not a password retyped too soon after a wrong
+# one. A program that saves the terminal's state and puts it back (sudo,
+# ssh, a getpass) puts back "off". THE LIMIT: A COMMAND THAT TURNS ECHO ON
+# ITSELF (`stty echo`, `stty sane`, `reset`) IS ECHOED AND RECORDED from
+# then on, as under --echo; script(1) sets the starting state and cannot
+# hold it. The price of the default: AN ORDINARY TYPED PROMPT IS BLIND. You
+# see no `y` at a [y/N]. (A program that prints its own feedback, as sudo
+# prints stars, still shows it.) The tool says so on standard error when it
+# starts at a terminal.
+# With --echo, at a terminal, the command's terminal echoes as any terminal
+# does: what you type at an ordinary prompt is shown and is recorded beside
+# its prompt (on a line the first filter rule cuts, it is shown and not
+# recorded; erased keys are not recorded). USE --echo ONLY FOR A COMMAND
+# THAT ASKS FOR NO SECRET. Under it, whatever is typed while echo is on is
+# recorded: keys typed ahead of a no-echo prompt, and a secret retyped
+# after a wrong answer before the next prompt appears. --echo is refused
+# for a command whose text names sudo, sudoedit or doas as a word: a net
+# that reads the text, not a boundary (su, ssh, a script that calls sudo
+# inside are not seen). It changes nothing when this
+# tool's own standard input is not a terminal: text piped to the tool is
+# never echoed or recorded.
+#
+# The record is one file,
+#   ${XDG_STATE_HOME:-$HOME/.local/state}/scaffolding/runs/<repo>/<UTC stamp>-<pid>.run
+# created mode 0600 before the command starts. While the command runs the
+# file is named <...>.run.part; it is renamed to <...>.run when the trailer
+# is on, so A FILE NAMED *.run IS ALWAYS A FINISHED RECORD and a *.run.part
+# is a run that is still going, or one this tool did not finish:
+#
+#   scaffold-run 1
+#   repo: <name>
+#   cwd: <path, shell-quoted>
+#   command: <the argument list, shell-quoted>
+#   start: <ISO 8601 with offset>
+#   --- output ---
+#   <script's own start line, the output, script's own done line>
+#   --- scaffold-run end ---
+#   end: <ISO 8601 with offset>
+#   exit: <n>
+#
+# THE TRAILER IS THE FILE'S LAST THREE LINES. Read the end time and the exit
+# there and nowhere else: output that imitates a trailer changes nothing.
+# `latest`, beside the records, names the newest finished record; it is
+# written after the trailer, by rename.
+#
+# WHAT A PROGRAM PRINTS ABOUT HIDDEN INPUT IS OUTPUT, AND IS FILTERED.
+# sudo-rs shows a star for each key of a password; recorded raw, the stars
+# gave the password's length (060's real run of `sudo -v`). Two rules:
+#   1. A line holding "password", "passphrase" or "passcode" and then a
+#      colon is recorded up to that colon, then a fixed note. The rest of
+#      that line is never recorded, whatever it is.
+#   2. On every line (on a prompt line, on the part rule 1 keeps),
+#      backspace-space-backspace removes the character before it, and the
+#      erasure is dropped.
+# A line is written when it ends, so a .run.part lacks the line still being
+# printed.
+#
+# Limits, read in 059's cold review: the first word is parsed by a shell
+# (`-- exit 5` exits 5; `-- FOO=bar` exits 0); if script(1) itself cannot
+# start, its failure is recorded as the command's exit; a TERM to this tool
+# leaves the command running and the record a .part. Added in 060:
+# - A signal that ends this tool (TERM, KILL, HUP) also leaves a FIFO in
+#   the records' .pipes directory.
+# - Rule 1 knows a prompt by its English word. A prompt worded otherwise
+#   (another language, `sudo -p`, a word split by a control sequence or
+#   made whole only by an erasure, no colon after the word) falls to rule
+#   2, which understands only backspace-space-backspace: feedback such a
+#   prompt leaves on its line, erases another way, or colours character by
+#   character, is recorded as printed.
+# - Rule 1 cuts the prompt's own line and no other: feedback printed on a
+#   later line than its prompt is recorded as printed.
+# - Rule 1 also cuts ordinary output that has such a word and a colon,
+#   script(1)'s own start line included when the command's text has them.
+# - A run that exits 74 for its filter or its trailer leaves its record a
+#   .part too. One that exits 74 for `latest` alone leaves a finished
+#   record that `latest` does not name.
+#
+# <repo> is the basename of the git work tree the command is run in, or of
+# the current directory outside one.
+#
+# Not for full-screen programs, and not for bin/scaffold-launch.
+#
+# Exit: the command's own exit (128 + n when signal n ended it), or
+#   64  usage, or --echo refused: nothing ran
+#   69  script(1), perl, mkfifo or bash is not available: nothing ran
+#   73  the record or its FIFO could not be created: nothing ran
+#   74  the command ran to its end and the record could not be finished:
+#       its filter failed, or its trailer or `latest` could not be written.
+#       The message names the command's exit.
+set -u
+
+usage() {
+  echo "Usage: bin/scaffold-run [--echo] -- <command> [arguments...]" >&2
+  exit 64
+}
+ECHO_ASKED=false
+if [ "${1:-}" = "--echo" ]; then ECHO_ASKED=true; shift; fi
+[ "${1:-}" = "--" ] || usage
+shift
+[ $# -ge 1 ] || usage
+# --echo is for a command with an ordinary typed prompt and no secret one.
+# A command that names sudo or doas will ask for a password, so the two are
+# refused together. This reads the command's text and is a net, not a
+# boundary: the rule is the session's, when it writes the command.
+if $ECHO_ASKED && printf '%s\n' "$@" | grep -E -q '(^|[^[:alnum:]_])(sudo|sudoedit|doas)([^[:alnum:]_]|$)'; then
+  echo "scaffold-run: --echo is refused for a command that names sudo or doas: what is typed around a password prompt would be recorded. Nothing ran." >&2
+  exit 64
+fi
+
+for tool in script perl mkfifo; do
+  if ! command -v "$tool" > /dev/null 2>&1; then
+    echo "scaffold-run: $tool is not on PATH; nothing ran" >&2
+    exit 69
+  fi
+done
+BASH_BIN="$(command -v bash)" || { echo "scaffold-run: bash is not on PATH; nothing ran" >&2; exit 69; }
+
+if top="$(git rev-parse --show-toplevel 2> /dev/null)" && [ -n "$top" ]; then
+  REPO="$(basename -- "$top")"
+else
+  REPO="$(basename -- "$PWD")"
+fi
+case "$REPO" in
+  ""|.*|*/*|*[[:cntrl:]]*) echo "scaffold-run: '$REPO' is not a usable repo name; nothing ran" >&2; exit 73 ;;
+esac
+
+if [ -z "${XDG_STATE_HOME:-}" ] && [ -z "${HOME:-}" ]; then
+  echo "scaffold-run: neither XDG_STATE_HOME nor HOME is set; nothing ran" >&2
+  exit 73
+fi
+DIR="${XDG_STATE_HOME:-$HOME/.local/state}/scaffolding/runs/$REPO"
+if ! mkdir -p -- "$DIR" 2> /dev/null; then
+  echo "scaffold-run: could not make $DIR; nothing ran" >&2
+  exit 73
+fi
+FINAL="$DIR/$(date -u +%Y%m%dT%H%M%SZ)-$$.run"
+# Written under a .part name and renamed when the trailer is on: a file named
+# *.run is always a finished record.
+REC="$FINAL.part"
+PIPES="$DIR/.pipes"
+FIFO="$PIPES/$(basename -- "$FINAL").fifo"
+if [ -e "$FINAL" ]; then echo "scaffold-run: the record $FINAL already exists; nothing ran" >&2; exit 73; fi
+
+# The command line script(1) hands to a shell. The shell is bash, because
+# %q writes bash's quoting; the command still sees the caller's SHELL.
+QUOTED="$(printf '%q ' "$@")"
+QUOTED="${QUOTED% }"
+INNER="$QUOTED"
+if [ -n "${SHELL:-}" ]; then INNER="SHELL=$(printf '%q' "$SHELL") $QUOTED"; fi
+
+# noclobber: an existing file of this name is never written over.
+if ! ( umask 077; set -C; printf 'scaffold-run 1\nrepo: %s\ncwd: %s\ncommand: %s\nstart: %s\n--- output ---\n' \
+         "$REPO" "$(printf '%q' "$PWD")" "$QUOTED" "$(date +%Y-%m-%dT%H:%M:%S%z)" > "$REC" ) 2> /dev/null; then
+  echo "scaffold-run: could not create the record $REC; nothing ran" >&2
+  exit 73
+fi
+
+# script(1) writes to a FIFO, and a filter appends each finished line to the
+# record. The FIFO lives in a directory of its own, so one left behind by a
+# killed run never stands among the records (reading a FIFO blocks).
+if ! ( umask 077; mkdir -p -- "$PIPES" && mkfifo -- "$FIFO" ) 2> /dev/null; then
+  rm -f -- "$REC"
+  echo "scaffold-run: could not make the FIFO $FIFO; nothing ran" >&2
+  exit 73
+fi
+
+# The filter, two rules, on bytes (the locale changes nothing):
+#
+# 1. A PROMPT LINE IS CUT AT ITS PROMPT. A line that holds "password",
+#    "passphrase" or "passcode" (any case) and, anywhere after the first
+#    such word, a colon, is recorded up to that colon, followed by a fixed
+#    note; the rest of the line is dropped whatever it is. The note is
+#    written every time, so its presence says nothing about what was
+#    dropped. This is the rule that keeps a password's length out: sudo-rs
+#    prints a star for each key, and the raw log of 060's real run held
+#    them. It does not depend on the program erasing its stars, so a prompt
+#    left by Ctrl-C is covered too.
+# 2. Backspace-space-backspace removes the character before it (a printable
+#    ASCII byte, a whole or cut-off UTF-8 sequence, or one other high byte), and the
+#    erasure itself is always dropped. It acts on every line, and on a
+#    prompt line on the part rule 1 keeps. A control byte is never removed,
+#    nor is the last byte of a CSI escape sequence of up to 64 bytes: the
+#    erasure is dropped and what stood before the sequence stays. This is a
+#    second net for a prompt rule 1 does not recognise. It understands that
+#    one form of erasure only, and not feedback with a colour sequence
+#    after each character.
+#
+# It reads in blocks and writes a line at a time, in one pass (060's cold
+# reviews: a byte-at-a-time filter slowed the command itself thirty-fold,
+# and a list-building one took forty times the line in memory). The price
+# of a write for each line: output of very many short lines runs about four
+# times slower than unrecorded, and a line is held a few times over in
+# memory.
+# shellcheck disable=SC2016
+FILTER='
+$| = 1; binmode STDIN; binmode STDOUT;
+my $E = "\x08 \x08";
+my $NOTE = " [scaffold-run: the rest of a prompt line is never recorded]";
+sub erase {
+  my ($s) = @_;
+  return $s if index($s, $E) < 0;
+  my ($o, $i) = ("", 0);
+  while ((my $j = index($s, $E, $i)) >= 0) {
+    $o .= substr($s, $i, $j - $i); $i = $j + 3;
+    my $l = length $o; next unless $l;
+    my $c = ord substr($o, -1);
+    next if $c < 0x20 || $c == 0x7f;
+    my $t = $l > 64 ? substr($o, -64) : $o;
+    next if $t =~ /\x1b\[[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]\z/;
+    my $n = 1;
+    if ($c >= 0x80 && $c <= 0xbf) {
+      for my $k (1 .. 3) {
+        last if $k >= $l;
+        my $d = ord substr($o, -1 - $k, 1);
+        if ($d >= 0xc2 && $d <= 0xf4) { $n = $k + 1; last }
+        last unless $d >= 0x80 && $d <= 0xbf;
+      }
+    }
+    substr($o, -$n) = "";
+  }
+  return $o . substr($s, $i);
+}
+while (my $line = <STDIN>) {
+  my $cut = -1;
+  if ($line =~ /pass(?:word|phrase|code)/ig) {
+    my $c = index($line, ":", pos($line));
+    $cut = $c + 1 if $c >= 0;
+  }
+  if ($cut >= 0) {
+    my $eol = ($line =~ /(\r?\n)\z/) ? $1 : "";
+    $line = erase(substr($line, 0, $cut)) . $NOTE . $eol;
+  } else {
+    $line = erase($line);
+  }
+  print $line or exit 1;
+}
+close STDOUT or exit 1;
+'
+# The descriptors are the guard against a hang, in both directions (060's
+# cold reviews: a filter still waiting to open the FIFO when script(1) had
+# already failed waited forever; and with no reader, script(1) waited
+# forever to open it).
+# - Opening for reading and writing never blocks. The filter's subshell is
+#   forked holding that descriptor, so its own open for reading cannot
+#   block either.
+# - The subshell keeps its read end for its whole life. When the filter has
+#   ended, however it ended, the subshell reads whatever is left and throws
+#   it away: script(1) always has a reader, so the command is never cut
+#   short. A filter that failed, or that left anything unread, is a failed
+#   filter.
+# - This tool keeps a write end until script(1) has returned, so the
+#   filter's input ends even when script(1) never opened the FIFO.
+if ! exec 9<> "$FIFO"; then
+  rm -f -- "$REC" "$FIFO"
+  echo "scaffold-run: could not open the FIFO $FIFO; nothing ran" >&2
+  exit 73
+fi
+(
+  exec 7< "$FIFO" 9>&-
+  perl -e "$FILTER" <&7 >> "$REC"; f=$?
+  left="$(cat <&7 | wc -c)"
+  if [ "$f" -eq 0 ] && [ "$((left))" -ne 0 ]; then f=1; fi
+  exit "$f"
+) &
+filter=$!
+exec 8> "$FIFO" 9>&-
+
+# Echo on the command's terminal (script(1)'s -E):
+# - `never` unless --echo was given and this tool's standard input is a
+#   terminal. Echo is what puts typed text into script(1)'s log, so while
+#   it is off nothing typed is recorded. This sets the starting state only:
+#   a command that turns echo on itself is echoed and recorded. (1.19.0
+#   passed `never` always and said nothing: an unseen Enter declined a
+#   [y/N].)
+# - `auto` with --echo at a terminal: the command's terminal echoes.
+# - `never` for a pipe or a file even with --echo: script(1)'s `auto` keeps
+#   echo on there and copies the piped text into the record, a secret piped
+#   to a no-echo prompt included when it arrives before the prompt does.
+ECHO_MODE=never
+if [ -t 0 ]; then
+  if $ECHO_ASKED; then
+    ECHO_MODE=auto
+    echo "scaffold-run: --echo: what you type is shown AND RECORDED. Type nothing secret in this run." >&2
+  else
+    echo "scaffold-run: echo is off: what you type is not shown and not recorded, unless the command turns echo on itself (a [y/N] is blind; a password prompt still shows its own feedback)." >&2
+  fi
+fi
+SHELL="$BASH_BIN" script -q -e -f -a -E "$ECHO_MODE" -c "$INNER" "$FIFO" 8>&-
+rc=$?
+exec 8>&-
+wait "$filter"; frc=$?
+rm -f -- "$FIFO"
+if [ "$frc" -ne 0 ]; then
+  echo "scaffold-run: the command exited $rc, and the record's filter exited $frc: the record is incomplete: $REC" >&2
+  exit 74
+fi
+
+# The trailer starts its own line whatever the output ended with.
+write_trailer() {
+  if [ -n "$(tail -c 1 -- "$REC")" ]; then printf '\n' >> "$REC" || return 1; fi
+  printf -- '--- scaffold-run end ---\nend: %s\nexit: %s\n' "$(date +%Y-%m-%dT%H:%M:%S%z)" "$rc" >> "$REC" || return 1
+  mv -- "$REC" "$FINAL" || return 1
+  REC="$FINAL"
+  printf '%s\n' "$(basename -- "$FINAL")" > "$DIR/latest.tmp.$$" || return 1
+  mv -f -T -- "$DIR/latest.tmp.$$" "$DIR/latest" || return 1
+}
+if ! write_trailer; then
+  rm -f -- "$DIR/latest.tmp.$$"
+  echo "scaffold-run: the command exited $rc, and its record could not be finished: $REC" >&2
+  exit 74
+fi
+echo "scaffold-run: exit $rc -- record $REC" >&2
+exit "$rc"

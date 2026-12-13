@@ -6,6 +6,95 @@ Versions are stamped in `VERSION`. Downstream projects check with
 Each entry names the rule **and the cost that produced it**. A rule without its
 cost gets deleted later by someone who doesn't know why it's there.
 
+## 1.19.1
+
+**Upgrade note:** `bin/scaffold-update`, commit. No re-paste: no
+instruction file changed.
+
+**`bin/scaffold-run --echo -- <command>`, for a command with an ordinary
+typed prompt.** 1.19.0 ran `script(1)` with `-E never`, which turns echo
+off on the command's terminal, and said nothing about it. Every typed
+prompt was blind. Echo stays off by default, because echo is the only way
+typed text reaches the record: while it is off, no password, no keys
+typed ahead of a prompt and no password retyped after a wrong one is
+recorded. (A command that turns echo on itself, with `stty echo` or
+`stty sane`, is echoed and recorded: `script(1)` sets the starting state
+and cannot hold it.) Two things change:
+
+- The tool says, as it starts at a terminal, that what is typed is not
+  shown and not recorded.
+- `--echo` turns echo on for one command. What is typed is then shown and
+  recorded beside its prompt. The tool says so as it starts, refuses
+  `--echo` for a command whose text names `sudo`, `sudoedit` or `doas`
+  (a net, not a boundary), and ignores it when its own standard input is
+  a pipe.
+
+A session hands a command over with `--echo` only when it has an ordinary
+typed prompt and asks for no secret. *Cost: the operator typed `y` at an
+export's `[y/N]`, saw nothing, and an unseen Enter declined it; the
+release was one hour old. 1.19.0's suite typed at no terminal, so no case
+could see it; case 10 now types at one. The first fix turned echo on at
+every terminal, and its cold review showed that a password retyped in the
+gap after a wrong one would then be recorded.*
+
+**A hole in the suite, closed.** In `tests/test-run`, a case whose record
+was missing printed PASS: the failure was raised inside a command
+substitution and lost. All 23 places now fail the case. *Cost: case 10
+passed against a tool that had refused its arguments and run nothing.*
+
+## 1.19.0
+
+**Upgrade note:** `bin/scaffold-update`, commit, then re-paste any claude.ai
+Project's Instructions field. One tool arrives, `bin/scaffold-run`. It
+needs `script(1)` from util-linux, `perl`, `mkfifo`, and an `mv` that
+takes `-T` (GNU or uutils): Linux, not macOS or BSD.
+
+**The run log: `bin/scaffold-run -- <command>`** (ADR-018, decision 5).
+A command for the operator's terminal runs under it, where the tool's
+header allows. It records the command line, the times, the exit and the
+output in one file under `~/.local/state/scaffolding/runs/<repo>/`, and
+the session reads that record instead of a paste.
+`PROJECT-INSTRUCTIONS.md`, "Who does what", carries the rule in one line;
+the header carries the rest:
+
+- a compound command goes inside `bash -c '...'`, or only its first part
+  is recorded;
+- it is used on the machine whose state directory the session can read;
+- full-screen programs and `bin/scaffold-launch` are not wrapped.
+
+Stray text joined, with no space, in front of a pasted `bin/scaffold-run`
+makes a path that does not exist, which the shell refuses. *Cost: pasted
+output was the only way a session saw the operator's terminal, and a
+paste with leftover text on the shell line ran as something else.*
+
+**A prompt line is cut at its prompt.** What a program prints about hidden
+input is output. On its first real run of `sudo -v` the raw log held one
+star for each key of the password, so the record gave the password's
+length. A line that holds "password", "passphrase" or "passcode" and then
+a colon is now recorded up to that colon and a fixed note, and nothing
+after it. On every line, backspace-space-backspace removes the character
+before it. The limits are in the tool's header: a prompt worded otherwise
+is not known to the first rule. *Cost: a length disclosed to a record and
+to a session's transcript, found only because the proof was a real run;
+and four cold reviews to reach a rule that does not trust the program to
+erase its own feedback.*
+
+**"The agent stages each commit" is gone** from "Who does what". Under an
+agent policy that holds `.git` read-only the agent cannot stage; the
+operator's one command names the files. *Cost: the line said what the
+sandbox refuses.*
+
+**Not in this release: `bin/scaffold-agent`.** It stays in the upstream
+repo. The release's cold review read that its write mode loads the user's
+settings alone, so a project's own deny rules on its hooks and gate do not
+bind an agent called through it; and no real provider call has been made
+through it. It syncs after both are answered by a real run.
+
+To stay under the 3,000-word budget, seven lines were tightened with no
+change of rule: the blocked-opening line, the document set's first
+bullet, the portability sentence, "two paragraphs", "The operator does:",
+"the method" in the header, and "goes ahead without stopping".
+
 ## 1.18.1
 
 **Upgrade note:** `bin/scaffold-update`, commit, then re-paste any claude.ai

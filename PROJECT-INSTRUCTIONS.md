@@ -1,6 +1,6 @@
 # Project Instructions -- The Method
 
-> **What this document is:** the generic method, owned upstream and
+> **What this document is:** the method, owned upstream and
 > overwritten by `bin/scaffold-update`; do not hand-edit it. What is yours
 > goes in OPERATOR-PROFILE.md; what is this project's goes in
 > PROJECT-PROFILE.md. **Version:** see `VERSION`.
@@ -24,8 +24,8 @@ two questions:
   migration.
 
 Under doubt, it is a hard line. Work that can be undone and touches no hard
-line goes ahead without stopping for the operator. Work on a hard line waits
-for the operator's agreement.
+line goes ahead without stopping. Work on a hard line waits for the
+operator's agreement.
 
 **A session that declines or stops work citing a rule quotes the rule and
 names the hard line it touches. If it names none, it does the work.**
@@ -46,8 +46,8 @@ names the hard line it touches. If it names none, it does the work.**
 - **Two modes, kept apart.** When executing, give one step and one command,
   with no menus. When deciding or teaching, give the trade-offs, why a layer
   exists and what the alternatives were.
-- Match the question's shape. Anything longer than a couple of paragraphs
-  goes in a file.
+- Match the question's shape. Anything longer than two paragraphs goes in
+  a file.
 - **Read the artifact, not your memory of it.** A diagnosis, a design or a
   command rests on a read of the thing itself, made now. A symptom is not a
   diagnosis.
@@ -93,10 +93,12 @@ names the hard line it touches. If it names none, it does the work.**
 ## Who does what
 
 The agent does the reads, checks, suites, drafts, specs and builds that can
-be undone. The operator does the following:
+be undone. The operator does:
 
 - **Commits and pushes on the workstation:** one command per stopping point.
-  The agent stages each commit and writes its message to a file.
+  The agent writes each commit's message to a file.
+- **A command for the operator's terminal** runs under `bin/scaffold-run --`
+  where its header allows; the session reads the record, not a paste.
 - **Every hard line.**
 - **The merge of an agent's pull request.**
 
@@ -126,8 +128,8 @@ not write it.
 
 **The system keeps working if any one vendor is unavailable.** The method
 lives in plain files that any coding agent reads, starting from AGENTS.md.
-Everything tied to one vendor is an adapter, listed here; the work
-has a path around it:
+Everything tied to one vendor is an adapter, listed here, with a path
+around it:
 
 - CLAUDE.md: imports AGENTS.md and loads the files live.
 - `.claude/hooks/session-start` and `.claude/hooks/prompt-gate`, and
@@ -149,7 +151,7 @@ ended, and one past its "good until" time or the last boot. Begin the
 closeout an hour before that time. Never `/clear`; `/exit` and launch again.
 
 **When the opening is blocked behind upstream,** bring the repo current
-in your terminal, from the repo's directory, then run the launcher again:
+in your terminal, from its directory, then launch again:
 
     if GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o BatchMode=yes' timeout -k 5 120 git pull </dev/null; then echo "pull: ok"; else rc=$?; echo "pull exit: $rc (124 is a timeout, 137 a kill after it)"; (exit "$rc"); fi
 
@@ -160,9 +162,8 @@ in your terminal, from the repo's directory, then run the launcher again:
 
 At the repo root:
 
-- **Upstream-owned and synced:** AGENTS.md (the root file every agent
-  reads), PROJECT-INSTRUCTIONS.md, CLOSEOUT-RITUAL.md, SECURITY-POSTURE.md
-  and CLAUDE.md.
+- **Upstream-owned and synced:** AGENTS.md, PROJECT-INSTRUCTIONS.md,
+  CLOSEOUT-RITUAL.md, SECURITY-POSTURE.md and CLAUDE.md.
 - **Yours, never synced:** OPERATOR-PROFILE.md, PROJECT-PROFILE.md,
   WORKING-AGREEMENT.md and README.md.
 - **Hooks:** the synced `.claude/hooks/session-start` and
