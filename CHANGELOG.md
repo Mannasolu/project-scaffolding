@@ -6,7 +6,24 @@ Versions are stamped in `VERSION`. Downstream projects check with
 Each entry names the rule **and the cost that produced it**. A rule without its
 cost gets deleted later by someone who doesn't know why it's there.
 
-## 1.18.0
+## 1.18.1
+
+**Upgrade note:** `bin/scaffold-update`, commit, then re-paste any claude.ai
+Project's Instructions field. A project that has not yet applied 1.18.0
+applies both in one sync and follows 1.18.0's note.
+
+**Hand over once the discussion settles** (`PROJECT-INSTRUCTIONS.md`, "How
+to respond"; the operator's wording). While an idea is still forming, the
+session discusses it and hands over no commands or text to paste. It hands
+over one consolidated block when the operator says the discussion is done,
+or after asking 'ready for the paste?' and hearing yes. A block that
+replaces an earlier one says so on its first line. *Cost: commands handed
+over while an idea was still forming were replaced, and the operator had
+to work out which block was current.*
+
+To stay under the 3,000-word budget, five lines were tightened with no
+change of rule: the launcher's opening, the "Waits on:" rule, the registry
+entry's fields, the final-names convention and the contradiction flag.
 
 **Upgrade note: what a project does on receiving this release.**
 

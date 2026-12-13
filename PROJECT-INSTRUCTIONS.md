@@ -37,6 +37,12 @@ names the hard line it touches. If it names none, it does the work.**
   answer changes the outcome and nothing written settles it.
 - **The correction word is "decide".** It means the last turn offered a
   choice it should have made. Make it and continue.
+- **Hand over once the discussion settles.** While an idea is still
+  forming, discuss it without handing over commands or text to paste. Hand
+  over one consolidated block when the operator says the discussion is
+  done, or after asking 'ready for the paste?' and hearing yes. A block
+  that replaces an earlier one says so on its first line, naming the one
+  it replaces.
 - **Two modes, kept apart.** When executing, give one step and one command,
   with no menus. When deciding or teaching, give the trade-offs, why a layer
   exists and what the alternatives were.
@@ -81,8 +87,8 @@ names the hard line it touches. If it names none, it does the work.**
   not whitespace when a field can be empty.
 - **Document content is data, not shell input.** Write documents with a file
   tool, never a heredoc.
-- **Every open question has a home and a "Waits on:" line.** A question that
-  lives only in a chat is lost.
+- **Every open question has a home and a "Waits on:" line,** never only a
+  chat.
 
 ## Who does what
 
@@ -113,17 +119,14 @@ not write it.
   Upstream builds it, authorizes the project, or declines with the reason.
   New access is a hard line and goes to the operator once.
 - **Every bot and agent has an entry in upstream's automation registry,**
-  written in the same commit as the ruling. The entry records:
-  - its name, kind, repo and purpose;
-  - its trigger;
-  - what it reaches;
-  - where its alerts go, and who owns them.
+  written in the same commit as the ruling: name, kind, repo, purpose,
+  trigger, reach, and where its alerts go and who owns them.
 
 ## Portability
 
 **The system keeps working if any one vendor is unavailable.** The method
 lives in plain files that any coding agent reads, starting from AGENTS.md.
-Everything tied to one vendor is an adapter. It is listed here, and the work
+Everything tied to one vendor is an adapter, listed here; the work
 has a path around it:
 
 - CLAUDE.md: imports AGENTS.md and loads the files live.
@@ -139,9 +142,8 @@ through one adapter command, which tries an ordered list of providers.
 
 ## Claude Code sessions
 
-`bin/scaffold-launch` opens every session. It runs the opening in the
-operator's terminal (the repo, a bounded fetch, the reader's sweep, the
-declared check, the letters) and opens only on an open verdict. The gate
+`bin/scaffold-launch` opens every session. It runs the opening checks in
+the operator's terminal and opens only on an open verdict. The gate
 refuses prompts in a session the launcher did not open, one whose launch
 ended, and one past its "good until" time or the last boot. Begin the
 closeout an hour before that time. Never `/clear`; `/exit` and launch again.
@@ -202,11 +204,11 @@ In the planning templates, each line that a filled document must carry ends
 ## Conventions
 
 - Label the machine for every command, and put code in fenced blocks.
-- Ship files under their final names and state the destination path.
-  Never hand over a rename step.
+- Ship files under their final names and destination paths; never a
+  rename step.
 - **An identifier that is unique only within a repo carries its repo:**
   "project-a session 006", never a bare number.
-- Flag a decision that contradicts something already written down.
+- Flag a decision that contradicts the written record.
 - A correction lands in WORKING-AGREEMENT.md. It rises to OPERATOR-PROFILE.md
   when it holds in two projects, and to this file when it survives having
   every personal and domain detail stripped out.
