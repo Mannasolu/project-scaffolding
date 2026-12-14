@@ -827,7 +827,12 @@ run_opening() {
       trap 'HELD=true' INT TERM HUP
       "$TOP/bin/scaffold-file-letter" "${tokens[@]}" > "$SCRATCH/tool.out" 2> "$SCRATCH/tool.err" < /dev/null
       TOOL_RC=$?
-      say_file "$SCRATCH/tool.out"; say_file "$SCRATCH/tool.err"
+      # the tool's output without its `to commit:` lines: those are printed
+      # once, below, when the tree shows a filing. -a: without it grep
+      # drops every line holding a byte that is not valid in the locale
+      # (a path the tool prints may hold one)
+      grep -a -v '^to commit:' "$SCRATCH/tool.out" > "$SCRATCH/tool.prose" || true
+      say_file "$SCRATCH/tool.prose"; say_file "$SCRATCH/tool.err"
       if ! after="$(corr_entries)"; then
         echo "scaffold-launch: git status failed; nothing probed" >&2; exit 65
       fi

@@ -6,6 +6,34 @@ Versions are stamped in `VERSION`. Downstream projects check with
 Each entry names the rule **and the cost that produced it**. A rule without its
 cost gets deleted later by someone who doesn't know why it's there.
 
+## 1.19.3
+
+**Upgrade note:** `bin/scaffold-update`, commit. No re-paste: no
+instruction file changed.
+
+**The launcher prints each `to commit:` line once** (`bin/scaffold-launch`;
+backlog item 168, reported by a downstream project).
+When the opening files letters, the launcher prints the filing tool's
+output without its `to commit:` lines, and prints those lines once, with
+its own `then:` line, just above the verdict, when the tree shows a
+filing. An interrupted launch still prints them again as it stops; that
+is the spec's design. *Cost: every filing showed each staging command
+twice, some lines apart, and the operator had to work out that the two
+were the same command.*
+
+**The filter keeps a line that holds a byte the locale cannot read**
+(`grep -a`). *Cost: the first form of this fix, written by an agent
+through `bin/scaffold-agent`, filtered with a plain `grep -v`. In a UTF-8
+locale that drops, without a failing exit, every line holding such a
+byte, and the tool prints paths as they are. The suite passed; the cold
+review found it. `tests/test-launch` case 30 now feeds such a line, and
+two mutants (`o9-whole`, `o9-no-a`) hold both halves of the fix.*
+
+**Known and left:** when the tool files a letter that `git status` does
+not show as new (a `docs/correspondence` that is ignored), its
+`to commit:` line is now printed nowhere; the tool's `filed:` and
+`result:` lines still are (backlog item 214).
+
 ## 1.19.2
 
 **Upgrade note:** `bin/scaffold-update`, commit, then re-paste the
