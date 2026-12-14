@@ -827,19 +827,31 @@ run_opening() {
       trap 'HELD=true' INT TERM HUP
       "$TOP/bin/scaffold-file-letter" "${tokens[@]}" > "$SCRATCH/tool.out" 2> "$SCRATCH/tool.err" < /dev/null
       TOOL_RC=$?
-      # the tool's output without its `to commit:` lines: those are printed
-      # once, below, when the tree shows a filing. -a: without it grep
-      # drops every line holding a byte that is not valid in the locale
-      # (a path the tool prints may hold one)
-      grep -a -v '^to commit:' "$SCRATCH/tool.out" > "$SCRATCH/tool.prose" || true
-      say_file "$SCRATCH/tool.prose"; say_file "$SCRATCH/tool.err"
+      # the count before the tool's output is printed, since it decides how
+      # that output is printed; when it cannot be read the output is
+      # printed whole (backlog item 214)
       if ! after="$(corr_entries)"; then
+        say_file "$SCRATCH/tool.out"; say_file "$SCRATCH/tool.err"
         echo "scaffold-launch: git status failed; nothing probed" >&2; exit 65
       fi
       # the entries present after and not before: read from the tree, not
       # from the tool's prose
       N_FILED="$(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | grep -c .)"
       N_FILED="$((N_FILED))"
+      if [ "$N_FILED" -gt 0 ]; then
+        # the tool's output without its `to commit:` lines: those are
+        # printed once, below. -a: without it grep drops every line holding
+        # a byte that is not valid in the locale (a path the tool prints
+        # may hold one)
+        grep -a -v '^to commit:' "$SCRATCH/tool.out" > "$SCRATCH/tool.prose" || true
+        say_file "$SCRATCH/tool.prose"
+      else
+        # no new entry (an ignored docs/correspondence, a tracked letter
+        # refiled with the same bytes): the output whole, `to commit:`
+        # lines included, so they are printed somewhere (backlog item 214)
+        say_file "$SCRATCH/tool.out"
+      fi
+      say_file "$SCRATCH/tool.err"
       if [ "$N_FILED" -gt 0 ]; then
         COMMIT_LINES="$(grep '^to commit:' "$SCRATCH/tool.out")"
         [ -n "$COMMIT_LINES" ] && COMMIT_LINES+=$'\n'

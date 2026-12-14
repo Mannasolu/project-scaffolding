@@ -6,6 +6,33 @@ Versions are stamped in `VERSION`. Downstream projects check with
 Each entry names the rule **and the cost that produced it**. A rule without its
 cost gets deleted later by someone who doesn't know why it's there.
 
+## 1.19.4
+
+**Upgrade note:** `bin/scaffold-update`, commit. No re-paste: no
+instruction file changed.
+
+**A filed letter the tree does not show as new still has its `to commit:`
+line printed** (`bin/scaffold-launch`; backlog item 214). The launcher
+now counts the new entries under `docs/correspondence` before it prints
+the filing tool's output. Above zero it prints as 1.19.3 does: the
+output without its `to commit:` lines, then those lines once and its own
+`then:` line. At zero it prints the output whole and adds nothing. When
+the second `git status` fails it prints the output whole before it
+exits 65. *Cost: after 1.19.3 two paths printed the staging command
+nowhere: a `docs/correspondence` that is ignored, and a tracked letter
+deleted in the working tree and refiled with the same bytes. 062's cold
+review read it from the code; no opening had hit it.*
+
+**This change was made by a cloud work agent on a GitHub runner**
+(`agent-work.yml`, its first run; pull request 1), and merged unchanged.
+The agent could run no command. The run's own check passed the suite on
+the base and on its branch; on Kara the new assertions of
+`tests/test-launch` case 30 fail on the 1.19.3 launcher, the new mutant
+`o9-zero-filtered` and the two rewritten ones are killed, and a cold
+review found no blocking defect. *Cost of the review's two low findings,
+left open in backlog item 215: the failed-`git status` branch has no
+test, and "printed whole" is asserted for three kinds of line only.*
+
 ## 1.19.3
 
 **Upgrade note:** `bin/scaffold-update`, commit. No re-paste: no
