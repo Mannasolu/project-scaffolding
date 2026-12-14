@@ -53,7 +53,9 @@ CHANGELOG.md / VERSION     -- what changed upstream, and which version you're on
 bin/scaffold-update        -- pull newer method files from upstream
 bin/scaffold-file-letter   -- file an inbound letter from a sibling repo's HEAD, checked by hash
 bin/scaffold-launch        -- run the opening, then open a Claude Code session on the first available model of the order, and record it
-bin/scaffold-run           -- run one command in your terminal and record it, so a session reads the record and not a pastedocs/
+bin/scaffold-agent         -- call an agent through one command, whatever the provider: an ordered list, a probe each, read or write mode
+bin/scaffold-run           -- run one command in your terminal and record it, so a session reads the record and not a paste
+docs/
   planning/
     master-plan.md         -- what's being built and why
     handoff-brief.md       -- current state; pasted into a fresh session

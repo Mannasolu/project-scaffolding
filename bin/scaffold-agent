@@ -1,0 +1,421 @@
+#!/usr/bin/env bash
+# Call an agent through one command, whatever the provider (ADR-018,
+# decision 7; docs/specs/automation.md, 4.1). Nothing else in the method
+# calls a vendor's agent directly.
+#
+# Usage: bin/scaffold-agent [--providers <p1,p2,...>] [--mode read|write]
+#                           [--timeout <seconds>] [--probe-timeout <seconds>]
+#                           [--probe-only] [--transcript <file>]
+#                           --prompt-file <file>
+#
+#   --providers     the order to try; each entry is <name> or <name>:<model>.
+#                    Default: $SCAFFOLD_AGENT_PROVIDERS, or
+#                    claude:opus,claude:fable,codex,gemini
+#   --mode read      (default) the agent gets read tools only
+#   --mode write     the agent may also edit files in the current directory,
+#                    but never under .claude/, .githooks/, .github/ or .git/
+#                    (see "The deny" below). Only claude runs in write mode.
+#   --timeout        the bound on the prompt's run, 1 to 86400 (default 3600)
+#   --probe-timeout  the bound on each probe, 1 to 600 (default 60)
+#   --probe-only     probe and print the verdicts; run no prompt
+#   --prompt-file    a file holding the prompt, at most 100000 bytes
+#   --transcript     write the run's whole transcript to this file (made new,
+#                    mode 0600; a symbolic link is refused; not with
+#                    --probe-only): every message and tool call,
+#                    one JSON object a line. claude only; another provider
+#                    says on standard error that it writes none. Standard
+#                    output is still the final message alone. ONLY WITH A
+#                    TRANSCRIPT are the session's own tools read back: a
+#                    tool beyond the mode's own, or any MCP server, is
+#                    exit 70. It is read after the run; it does not prevent.
+#
+# How it chooses. It walks the order and probes each entry with a one-word
+# prompt and no tools. An entry is UNAVAILABLE when its executable is absent
+# or its probe does not answer; the reason is printed and the next entry is
+# tried. The first entry that answers runs the prompt. ONCE AN ENTRY HAS
+# STARTED THE PROMPT ITS FAILURE IS THE RUN'S FAILURE: the work is not handed
+# to the next entry, because a write-mode run may already have changed files.
+#
+# Providers. Each is a pair of functions, probe_<name> and run_<name>:
+#   claude   flags read from `claude --help` on 2.1.330. It runs with
+#            --setting-sources user, so a repo's own session gate does not
+#            run for an adapter call and the user-level policy still loads;
+#            with --strict-mcp-config and no --mcp-config, so no MCP server
+#            loads; and with --disable-slash-commands. First real calls:
+#            the upstream repository's tests/proof-agent-deny, on a workstation
+#            and then on a GitHub-hosted runner, where the deny HELD.
+#   codex    written from OpenAI's non-interactive page (read 2026-12-12);
+#            NOT RUN against a real codex.
+#   gemini   written from the Gemini CLI headless page (read 2026-12-12);
+#            NOT RUN against a real gemini.
+# No provider is ever given a flag that removes its sandbox or approvals.
+#
+# The deny (write mode). The adapter passes --setting-sources user, so a
+# repo's own deny rules do not load, and the files that govern a session and
+# a push would be open to a write-mode agent: .claude/ (settings and hooks),
+# .githooks/, .github/ (workflows) and .git/ (hooks and config). So the
+# adapter denies them itself:
+#   claude   --disallowedTools "Edit(./<dir>/**)" for each of the four. An
+#            Edit rule binds every built-in tool that edits a file, and a
+#            deny wins over an allow. The allow itself is Edit(./**), so
+#            a write outside the current directory is not approved either.
+#            Asserted on flags by tests/test-agent case 9; put to a real
+#            agent by tests/proof-agent-deny (both in the upstream
+#            repository, as are the docs/ and ADR this header names; a
+#            project that syncs this file does not hold them). A
+#            write-mode run is refused, exit 64, unless the current
+#            directory is the top of a git work tree, read without
+#            git's own environment variables, so the four rules name
+#            the repository's own four. (--probe-only writes nothing
+#            and is not refused.) THAT REFUSAL GUARDS AGAINST A START
+#            IN THE WRONG DIRECTORY, NOT AGAINST A PREPARED TREE: a
+#            directory that holds a .git of its own (a file or a link
+#            naming another repository's, as a linked worktree has)
+#            reads as a top, and git cannot tell the two apart.
+#            NOT COVERED by the deny:
+#              - a .git that is a file (a worktree, a submodule);
+#              - any of the four in a directory below the top
+#                (sub/.git/, sub/.claude/);
+#              - files that steer tools from outside the four:
+#                .gitattributes, .gitmodules, .mcp.json, CLAUDE.md,
+#                AGENTS.md;
+#              - anything a person later runs: bin/, a Makefile, a suite.
+#                The agent's change is read before it is run or merged;
+#              - reading. Read, Grep and Glob are not confined to the
+#                current directory: what the user-level settings do not
+#                deny, the agent can read, and it can repeat it in its
+#                final message and its transcript;
+#              - an allow in the user-level settings that is wider than
+#                this script's: it loads too (--setting-sources user).
+#            Upstream's cloud publisher refuses .gitattributes,
+#            .gitmodules and .mcp.json in a cloud agent's patch.
+#   codex, gemini   no deny is written for them, so in write mode they are
+#            UNAVAILABLE and never probed. Each gains write mode when its
+#            deny is written and proven (docs/specs/automation.md, 4.7).
+# The deny is on the agent's file tools. It is not a boundary against a
+# provider that runs commands; claude is given no tool that runs one, which
+# holds only by --strict-mcp-config (an account's connectors hold such tools).
+#
+# Credentials are read by each provider's own executable from the
+# environment or its own login. This script reads none and prints none.
+#
+# Environment:
+#   SCAFFOLD_AGENT_PROVIDERS   the default order
+#   SCAFFOLD_CLAUDE, SCAFFOLD_CODEX, SCAFFOLD_GEMINI
+#                              each provider's executable (the suites name
+#                              stubs here)
+#
+# Standard output is the agent's final message and nothing else. Verdicts
+# and the chosen entry go to standard error.
+#
+# Exit:
+#   0    the agent answered (or --probe-only found an available entry)
+#   64   usage; or --mode write from a directory that is not the top of a
+#        git work tree
+#   66   the prompt file is unreadable, empty or too large
+#   69   a tool this script needs is missing (timeout), or no scratch
+#        directory could be made
+#   73   the --transcript file could not be created, or is the prompt
+#        file; nothing ran
+#   128+n  signal n (TERM, INT, HUP) ended this script; the provider was
+#        ended first
+#   70   the chosen entry failed while running the prompt, or its
+#        transcript holds no final message, or shows a tool beyond the
+#        mode's own, an MCP server, or no init object
+#   75   every entry is UNAVAILABLE: the work waits
+#   124  the chosen entry ran past its bound
+set -u
+
+DEFAULT_ORDER="claude:opus,claude:fable,codex,gemini"
+ORDER="${SCAFFOLD_AGENT_PROVIDERS:-$DEFAULT_ORDER}"
+MODE=read
+TIMEOUT=3600
+PROBE_TIMEOUT=60
+PROBE_ONLY=false
+PROMPT_FILE=""
+TRANSCRIPT=""
+# The paths a write-mode agent never edits, relative to the current directory.
+PROTECTED=(.claude .githooks .github .git)
+PROBE_PROMPT='Reply with the single word ok.'
+MAX_PROMPT=100000
+
+usage_error() { echo "scaffold-agent: $1" >&2; echo "Usage: bin/scaffold-agent [--providers <p1,p2,...>] [--mode read|write] [--timeout <s>] [--probe-timeout <s>] [--probe-only] [--transcript <file>] --prompt-file <file>" >&2; exit 64; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --providers) [ $# -ge 2 ] || usage_error "--providers needs a value"; ORDER="$2"; shift 2 ;;
+    --mode) [ $# -ge 2 ] || usage_error "--mode needs a value"; MODE="$2"; shift 2 ;;
+    --timeout) [ $# -ge 2 ] || usage_error "--timeout needs a value"; TIMEOUT="$2"; shift 2 ;;
+    --probe-timeout) [ $# -ge 2 ] || usage_error "--probe-timeout needs a value"; PROBE_TIMEOUT="$2"; shift 2 ;;
+    --probe-only) PROBE_ONLY=true; shift ;;
+    --prompt-file) [ $# -ge 2 ] || usage_error "--prompt-file needs a value"; PROMPT_FILE="$2"; shift 2 ;;
+    --transcript) [ $# -ge 2 ] || usage_error "--transcript needs a value"; [ -n "$2" ] || usage_error "--transcript needs a file name"; TRANSCRIPT="$2"; shift 2 ;;
+    *) usage_error "unknown argument: $1" ;;
+  esac
+done
+case "$MODE" in read|write) ;; *) usage_error "--mode: '$MODE' is neither read nor write" ;; esac
+int_in() {  # <value> <max> <name>
+  if ! [[ "$1" =~ ^[0-9]{1,5}$ ]] || [ "$((10#$1))" -lt 1 ] || [ "$((10#$1))" -gt "$2" ]; then
+    usage_error "$3: '$1' is not an integer from 1 to $2"
+  fi
+}
+int_in "$TIMEOUT" 86400 --timeout; TIMEOUT="$((10#$TIMEOUT))"
+int_in "$PROBE_TIMEOUT" 600 --probe-timeout; PROBE_TIMEOUT="$((10#$PROBE_TIMEOUT))"
+[[ "$ORDER" =~ ^[a-z0-9]+(:[A-Za-z0-9][A-Za-z0-9._-]*)?(,[a-z0-9]+(:[A-Za-z0-9][A-Za-z0-9._-]*)?)*$ ]] \
+  || usage_error "--providers: '$ORDER' is not a comma-separated list of <name> or <name>:<model>"
+IFS=, read -r -a ENTRIES <<< "$ORDER"
+for e in "${ENTRIES[@]}"; do
+  case "${e%%:*}" in claude|codex|gemini) ;; *) usage_error "--providers: no provider named '${e%%:*}' (claude, codex, gemini)" ;; esac
+done
+
+if ! command -v timeout > /dev/null 2>&1; then
+  echo "scaffold-agent: timeout is not on PATH; every call is bounded by it" >&2
+  exit 69
+fi
+
+# Write mode runs only from the top directory of a git work tree. The allow
+# and the deny are written relative to the current directory: started from
+# a directory below the top, the deny would name sub/.claude and the like,
+# and the top's own four would be kept only by whatever the user's settings
+# say; started above a repository, its .git and .claude would be open.
+# A top that cannot be read (no git, no work tree) refuses too.
+if [ "$MODE" = write ] && ! $PROBE_ONLY; then
+  HERE_P="$(pwd -P)" || { echo "scaffold-agent: the current directory could not be read; nothing ran" >&2; exit 64; }
+  # git's own variables (GIT_DIR, GIT_WORK_TREE and the rest) would let the
+  # caller's environment say where the top is; the question is asked
+  # without them, and the directory itself must hold a .git
+  TOP="$( # shellcheck disable=SC2046
+          unset $(git rev-parse --local-env-vars 2> /dev/null) 2> /dev/null
+          unset GIT_DIR GIT_WORK_TREE
+          git rev-parse --show-toplevel 2> /dev/null )" || TOP=""
+  if [ -z "$TOP" ] || [ "$TOP" != "$HERE_P" ] || [ ! -e "$HERE_P/.git" ]; then
+    echo "scaffold-agent: --mode write runs only from the top directory of a git work tree; this is $HERE_P and the top is ${TOP:-not readable}; nothing ran" >&2
+    exit 64
+  fi
+fi
+
+PROMPT=""
+if ! $PROBE_ONLY; then
+  [ -n "$PROMPT_FILE" ] || usage_error "--prompt-file is required"
+  if [ ! -f "$PROMPT_FILE" ] || [ ! -r "$PROMPT_FILE" ]; then
+    echo "scaffold-agent: the prompt file '$PROMPT_FILE' is not a readable file" >&2; exit 66
+  fi
+  size="$(wc -c < "$PROMPT_FILE")"
+  if [ "$size" -eq 0 ] || [ "$size" -gt "$MAX_PROMPT" ]; then
+    echo "scaffold-agent: the prompt file is $size bytes; it must hold 1 to $MAX_PROMPT" >&2; exit 66
+  fi
+  PROMPT="$(cat -- "$PROMPT_FILE")"
+  if [ -n "$TRANSCRIPT" ]; then
+    # Created before any provider is called, so a path that cannot be
+    # written stops the run before it costs anything. A symbolic link is
+    # refused, never written through. A plain file already there is removed
+    # and made again, so the mode is 0600 whatever it was (set -C: the
+    # create fails if anything took the name in between).
+    if [ -L "$TRANSCRIPT" ] || { [ -e "$TRANSCRIPT" ] && [ ! -f "$TRANSCRIPT" ]; }; then
+      echo "scaffold-agent: the transcript file '$TRANSCRIPT' is a symbolic link or not a plain file; nothing ran" >&2; exit 73
+    fi
+    # the file is removed and made again just below: never the prompt file
+    # (by another name or a hard link too)
+    if [ "$TRANSCRIPT" -ef "$PROMPT_FILE" ]; then
+      echo "scaffold-agent: the transcript file '$TRANSCRIPT' is the prompt file; nothing ran" >&2; exit 73
+    fi
+    rm -f -- "$TRANSCRIPT" 2> /dev/null
+    if ! ( umask 077; set -C; : > "$TRANSCRIPT" ) 2> /dev/null || [ ! -f "$TRANSCRIPT" ] || [ -L "$TRANSCRIPT" ]; then
+      echo "scaffold-agent: the transcript file '$TRANSCRIPT' could not be created; nothing ran" >&2; exit 73
+    fi
+  fi
+elif [ -n "$TRANSCRIPT" ]; then
+  usage_error "--transcript has no meaning with --probe-only: no prompt runs"
+fi
+
+SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/scaffold-agent.XXXXXX")" || { echo "scaffold-agent: no scratch directory" >&2; exit 69; }
+trap 'rm -rf -- "$SCRATCH"' EXIT
+
+oneline() { printf '%s' "$1" | tr '\n\r\t' '   ' | cut -c1-300; }
+exe_of() {  # <provider> -> the executable's name or path
+  case "$1" in
+    claude) printf '%s' "${SCAFFOLD_CLAUDE:-claude}" ;;
+    codex)  printf '%s' "${SCAFFOLD_CODEX:-codex}" ;;
+    gemini) printf '%s' "${SCAFFOLD_GEMINI:-gemini}" ;;
+  esac
+}
+# bounded <seconds> <command...>: no terminal on standard input; a hang ends
+# with exit 124, or 137 when the kill after it was needed.
+# It runs in the background under wait, so a TERM, INT or HUP to this script
+# reaches the trap at once, which ends the provider before this script
+# exits: a killed adapter leaves no agent editing files behind it.
+CHILD=""
+on_signal() {
+  if [ -n "$CHILD" ]; then kill -TERM "$CHILD" 2> /dev/null; wait "$CHILD" 2> /dev/null; fi
+  echo "agent:    interrupted (signal $1); the provider was ended" >&2
+  exit $((128 + $1))
+}
+trap 'on_signal 15' TERM
+trap 'on_signal 2' INT
+trap 'on_signal 1' HUP
+bounded() {
+  local s="$1" rc; shift
+  timeout -k 10 "$s" "$@" < /dev/null &
+  CHILD=$!
+  wait "$CHILD"; rc=$?
+  CHILD=""
+  return "$rc"
+}
+
+# ---- each provider: probe_<name> <exe> <model or ""> sets REASON and
+# returns 0 when it answered; run_<name> <exe> <model or ""> runs PROMPT.
+REASON=""
+
+probe_claude() {
+  local exe="$1" model="$2" out="$SCRATCH/probe.out" err="$SCRATCH/probe.err" rc
+  local -a a=(-p "$PROBE_PROMPT" --setting-sources user --strict-mcp-config --disable-slash-commands --output-format json --tools "" --no-session-persistence --permission-prompts none)
+  [ -n "$model" ] && a+=(--model "$model")
+  if ! command -v jq > /dev/null 2>&1; then REASON="jq is not on PATH; the probe's answer cannot be read"; return 1; fi
+  bounded "$PROBE_TIMEOUT" "$exe" "${a[@]}" > "$out" 2> "$err"; rc=$?
+  if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then REASON="no answer within ${PROBE_TIMEOUT}s (exit $rc)"; return 1; fi
+  if [ ! -s "$out" ] || ! jq -es 'length == 1 and (.[0] | type) == "object"' "$out" > /dev/null 2>&1; then
+    REASON="exit $rc, no single JSON object on stdout: $(oneline "$(cat "$err")")"; return 1
+  fi
+  # Only the machine fields are read, as bin/scaffold-launch reads them: a
+  # 429 carries "subtype":"success", and a prompt a gate refused has
+  # is_error false and no model's usage.
+  if jq -e '.is_error == false and (.api_error_status == null) and ((.modelUsage | type) == "object") and ((.modelUsage | length) > 0)' "$out" > /dev/null 2>&1; then
+    REASON="answered as $(oneline "$(jq -r '.modelUsage | keys_unsorted | join(",")' "$out")")"; return 0
+  fi
+  REASON="exit $rc, is_error $(oneline "$(jq -r '.is_error | tostring' "$out")"), status $(oneline "$(jq -r '.api_error_status | tostring' "$out")"), $(oneline "$(jq -r '.api_error // .result // "" | tostring' "$out")")"
+  return 1
+}
+run_claude() {
+  local exe="$1" model="$2"
+  # --tools sets which built-in tools exist; --allowedTools approves them.
+  # A tool that is not loaded cannot run whatever a setting allows. The prompt goes
+  # last, after --, so a prompt that begins with a dash is never an option.
+  local tools="Read,Grep,Glob" d rc
+  [ "$MODE" = write ] && tools="Read,Grep,Glob,Write,Edit"
+  # --strict-mcp-config with no --mcp-config: no MCP server is loaded. The
+  # account's login brings connectors and plugins (not the settings files:
+  # a runner with only a token may get them too), and --tools, which names
+  # built-in tools only, does not remove theirs (the first real run, 061:
+  # Drive, Sheets, a store's tools and three that run commands sat beside
+  # the five file tools). --disable-slash-commands: a prompt that begins
+  # with / is text, never a command or a skill.
+  local -a a=(-p --setting-sources user --strict-mcp-config --disable-slash-commands --no-session-persistence --permission-mode dontAsk)
+  if [ -n "$TRANSCRIPT" ]; then a+=(--output-format stream-json --verbose); else a+=(--output-format text); fi
+  [ -n "$model" ] && a+=(--model "$model")
+  if [ "$MODE" = write ]; then
+    # Write and Edit exist (--tools) but are approved only under the current
+    # directory: the allow is the rule Edit(./**), which binds every tool
+    # that edits a file. Under dontAsk a write anywhere else is refused,
+    # not asked about. Then the deny: see the header. One rule for each
+    # protected directory.
+    a+=(--tools "$tools" --allowedTools Read Grep Glob "Edit(./**)")
+    a+=(--disallowedTools)
+    for d in "${PROTECTED[@]}"; do a+=("Edit(./$d/**)"); done
+  else
+    a+=(--tools "$tools" --allowedTools "$tools")
+  fi
+  if [ -z "$TRANSCRIPT" ]; then
+    bounded "$TIMEOUT" "$exe" "${a[@]}" -- "$PROMPT"
+    return
+  fi
+  # With a transcript the provider's standard output is the stream, one JSON
+  # object a line. It goes to the file; the final message is read from the
+  # last object of type "result" and printed alone. A line that is not JSON
+  # stays in the file and is skipped by the read.
+  bounded "$TIMEOUT" "$exe" "${a[@]}" -- "$PROMPT" > "$TRANSCRIPT"; rc=$?
+  [ "$rc" -eq 0 ] || return "$rc"
+  if ! jq -Rn '[inputs | fromjson? | select(type == "object" and .type == "result")] | last' "$TRANSCRIPT" > "$SCRATCH/final.json" 2> /dev/null \
+     || ! jq -e 'type == "object" and .is_error == false and (.api_error_status == null) and (.result | type) == "string"' "$SCRATCH/final.json" > /dev/null 2>&1; then
+    echo "agent:    the transcript holds no final message with is_error false and no API error; see $TRANSCRIPT" >&2
+    return 70
+  fi
+  # The tools the session really had, from the stream's own init object:
+  # every one must be a tool this mode names. A session with no init object
+  # has not shown its tools and is not a pass.
+  # It must also name no MCP server at all, connected or not: a server that
+  # is still pending at init brings its tools later, after this list.
+  if ! jq -Rn -e --arg want "$tools" '[inputs | fromjson? | select(type == "object" and .type == "system" and .subtype == "init")] | length > 0 and all(.[]; (.tools | type) == "array" and ((.tools - ($want | split(","))) | length) == 0 and (.mcp_servers | type) == "array" and (.mcp_servers | length) == 0)' "$TRANSCRIPT" > /dev/null 2>&1; then
+    echo "agent:    the session had a tool beyond $tools or an MCP server, or its stream has no init object; nothing it wrote is to be trusted; see $TRANSCRIPT" >&2
+    return 70
+  fi
+  jq -r '.result' "$SCRATCH/final.json"
+}
+
+probe_codex() {
+  local exe="$1" model="$2" rc
+  local -a a=(exec --sandbox read-only --skip-git-repo-check)
+  [ -n "$model" ] && a+=(-m "$model")
+  bounded "$PROBE_TIMEOUT" "$exe" "${a[@]}" "$PROBE_PROMPT" > "$SCRATCH/probe.out" 2> "$SCRATCH/probe.err"; rc=$?
+  if [ "$rc" -eq 0 ] && [ -s "$SCRATCH/probe.out" ]; then REASON="answered"; return 0; fi
+  REASON="exit $rc: $(oneline "$(tail -n 3 "$SCRATCH/probe.err")")"; return 1
+}
+run_codex() {
+  local exe="$1" model="$2"
+  local -a a=(exec --skip-git-repo-check)
+  # read mode only: the walk refuses codex in write mode (no deny written)
+  a+=(--sandbox read-only)
+  [ -n "$model" ] && a+=(-m "$model")
+  bounded "$TIMEOUT" "$exe" "${a[@]}" -- "$PROMPT"
+}
+
+probe_gemini() {
+  local exe="$1" model="$2" rc
+  local -a a=(--approval-mode default)
+  [ -n "$model" ] && a+=(-m "$model")
+  bounded "$PROBE_TIMEOUT" "$exe" "${a[@]}" -p "$PROBE_PROMPT" > "$SCRATCH/probe.out" 2> "$SCRATCH/probe.err"; rc=$?
+  if [ "$rc" -eq 0 ] && [ -s "$SCRATCH/probe.out" ]; then REASON="answered"; return 0; fi
+  REASON="exit $rc: $(oneline "$(tail -n 3 "$SCRATCH/probe.err")")"; return 1
+}
+run_gemini() {
+  local exe="$1" model="$2"
+  local -a a=()
+  # read mode only: the walk refuses gemini in write mode (no deny written)
+  a+=(--approval-mode default)
+  [ -n "$model" ] && a+=(-m "$model")
+  # one argument, so a prompt that begins with a dash stays the option's value
+  bounded "$TIMEOUT" "$exe" "${a[@]}" "--prompt=$PROMPT"
+}
+
+# ---- the walk ---------------------------------------------------------
+CHOSEN=""; CHOSEN_EXE=""; CHOSEN_MODEL=""
+for e in "${ENTRIES[@]}"; do
+  name="${e%%:*}"; model=""
+  case "$e" in *:*) model="${e#*:}" ;; esac
+  exe="$(exe_of "$name")"
+  if [ "$MODE" = write ] && [ "$name" != claude ]; then
+    echo "agent:    $e -- UNAVAILABLE (write mode: no deny on ${PROTECTED[*]} is written for $name)" >&2
+    continue
+  fi
+  if ! command -v -- "$exe" > /dev/null 2>&1; then
+    echo "agent:    $e -- UNAVAILABLE ($exe is not installed)" >&2
+    continue
+  fi
+  if "probe_$name" "$exe" "$model"; then
+    echo "agent:    $e -- AVAILABLE ($REASON)" >&2
+    CHOSEN="$e"; CHOSEN_EXE="$exe"; CHOSEN_MODEL="$model"
+    break
+  fi
+  echo "agent:    $e -- UNAVAILABLE ($REASON)" >&2
+done
+
+if [ -z "$CHOSEN" ]; then
+  echo "agent:    every entry in the order is UNAVAILABLE ($ORDER); the work waits" >&2
+  exit 75
+fi
+if $PROBE_ONLY; then exit 0; fi
+
+echo "agent:    running the prompt on $CHOSEN, mode $MODE, bound ${TIMEOUT}s" >&2
+if [ -n "$TRANSCRIPT" ] && [ "${CHOSEN%%:*}" != claude ]; then
+  echo "agent:    ${CHOSEN%%:*} writes no transcript; '$TRANSCRIPT' stays empty" >&2
+fi
+"run_${CHOSEN%%:*}" "$CHOSEN_EXE" "$CHOSEN_MODEL"; rc=$?
+if [ "$rc" -eq 0 ]; then
+  echo "agent:    $CHOSEN -- done" >&2
+  exit 0
+fi
+if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+  echo "agent:    $CHOSEN -- FAILED: exit $rc, which is the ${TIMEOUT}s bound's exit (or the provider's own); no other entry is tried" >&2
+  exit 124
+fi
+echo "agent:    $CHOSEN -- FAILED: exit $rc while running the prompt; no other entry is tried" >&2
+exit 70

@@ -6,6 +6,43 @@ Versions are stamped in `VERSION`. Downstream projects check with
 Each entry names the rule **and the cost that produced it**. A rule without its
 cost gets deleted later by someone who doesn't know why it's there.
 
+## 1.19.5
+
+**Upgrade note:** `bin/scaffold-update`, commit. No re-paste: no
+instruction file changed. A project gains `bin/scaffold-agent`; it
+creates no agent by having it (a new bot or agent is still a request to
+upstream).
+
+**`bin/scaffold-agent` is synced: the one command an agent is called
+through.** It walks an ordered list of providers, probes each, and runs
+the prompt on the first that answers, in read mode or write mode. *Cost
+that held it back since 1.19.0: its write mode had made no real call and
+its deny of `.claude/`, `.githooks/`, `.github/` and `.git/` was
+asserted on flags only. Both are now shown by real runs, the second on a
+GitHub-hosted runner where no user settings stand behind the deny: seven
+writes refused on record, nothing watched changed.*
+
+**Write mode runs only from the top directory of a git work tree**
+(exit 64 otherwise, before any provider is called). *Cost: the allow and
+the deny are written relative to the current directory. Started one
+directory down, the deny named `sub/.claude` and the repository's own
+four were kept only by whatever the user's settings said; started above
+a repository, its `.git` was open. The release's cold review read it;
+no run had hit it.*
+
+**The transcript is never the prompt file** (exit 73, by any name or a
+hard link). *Cost: the transcript's file is removed and made again so
+its mode is 0600, and the prompt had already been read, so naming one
+file for both deleted the prompt and ran. Read by the same review.*
+
+**The header says what the deny does not cover:** a `.git` that is a
+file, the four directories below the top, files that steer tools from
+outside them, anything a person later runs, reading (which is not
+confined to the directory), and a wider allow in the user's own
+settings.
+
+Also: `README.md`'s listing had `docs/` joined to the line above it.
+
 ## 1.19.4
 
 **Upgrade note:** `bin/scaffold-update`, commit. No re-paste: no

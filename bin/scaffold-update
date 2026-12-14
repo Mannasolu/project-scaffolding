@@ -52,6 +52,7 @@ SYNCED=(
   bin/scaffold-file-letter
   bin/scaffold-launch
   bin/scaffold-run
+  bin/scaffold-agent
   .claude/hooks/session-start
   .claude/hooks/prompt-gate
   CLAUDE.md
