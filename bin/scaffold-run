@@ -161,6 +161,91 @@ if ! mkdir -p -- "$DIR" 2> /dev/null; then
   echo "scaffold-run: could not make $DIR; nothing ran" >&2
   exit 73
 fi
+
+# ---- the bound of the session that handed this command over ---------------
+# (backlog item 166; docs/specs/opening-before-the-session.md, section 14.)
+# A session hands a command over and waits; its opening is good for a
+# bounded time, and a run made after that time returns to a session that
+# refuses every prompt (a downstream session: a hand-over run two hours past the
+# bound, and nothing said so). This names the bound of the newest launch in
+# this repo, read from the launcher's pointer and record, on standard
+# error: at the start always, and again at the end when the bound has
+# passed (a run that waited at a question across it). IT NEVER REFUSES AND
+# NEVER CHANGES THE EXIT: the command is the operator's, and it may be the
+# very one that closes the work out. What it could not read it says it did
+# not read. It is not written in the record.
+NB_UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+NB_DIGITS_RE='^[1-9][0-9]{0,11}$'
+NB_MAX_AGE=28800   # the gate's and the launcher's
+# The boot-time file's path is written once, on the next line, and nowhere
+# else in this file: the suite replaces that one literal to choose a boot time.
+NB_STAT=/proc/stat
+nb_stamp() { date -d "@$1" +%Y-%m-%dT%H:%M:%S%z 2> /dev/null || printf 'epoch %s' "$1"; }
+name_bound() {  # <start|end>
+  local when="$1" L ptr id="" rec l short
+  local n_ended=0 n_epoch=0 n_bound=0 n_co=0 epoch="" bound="" ended="" now left btime="" nbt=0 next
+  L="${XDG_STATE_HOME:-$HOME/.local/state}/scaffolding/launch"
+  ptr="$L/$REPO.latest"
+  if [ ! -e "$ptr" ] && [ ! -L "$ptr" ]; then
+    [ "$when" = start ] && echo "scaffold-run: bound: no launch is recorded for $REPO; there is none to name" >&2
+    return 0
+  fi
+  if [ -L "$ptr" ] || [ ! -f "$ptr" ] || [ ! -r "$ptr" ]; then
+    [ "$when" = start ] && echo "scaffold-run: bound: NOT READ -- the pointer $ptr is not a readable regular file" >&2
+    return 0
+  fi
+  IFS= read -r id < "$ptr" || true
+  if ! [[ "$id" =~ $NB_UUID_RE ]]; then
+    [ "$when" = start ] && echo "scaffold-run: bound: NOT READ -- the pointer $ptr holds no session id" >&2
+    return 0
+  fi
+  short="${id%%-*}"
+  rec="$L/$REPO/$id.record"
+  if [ -L "$rec" ] || [ ! -f "$rec" ] || [ ! -r "$rec" ]; then
+    [ "$when" = start ] && echo "scaffold-run: bound: NOT READ -- session $short has no readable record at $rec" >&2
+    return 0
+  fi
+  while IFS= read -r l || [ -n "$l" ]; do
+    case "$l" in
+      "ended: "*) n_ended=$((n_ended + 1)); [ -n "$ended" ] || ended="${l#ended: }" ;;
+      "opening-epoch: "*) n_epoch=$((n_epoch + 1)); epoch="${l#opening-epoch: }" ;;
+      "bound-seconds: "*) n_bound=$((n_bound + 1)); bound="${l#bound-seconds: }" ;;
+      "closeout-of: "*) n_co=$((n_co + 1)) ;;
+    esac
+  done < "$rec"
+  if [ "$n_ended" -gt 0 ]; then
+    [ "$when" = start ] && echo "scaffold-run: bound: the newest launch here, session $short, ended at ${ended//[[:cntrl:]]/ }" >&2
+    return 0
+  fi
+  [ "$n_bound" -eq 0 ] && bound="$NB_MAX_AGE"
+  now="$(date +%s 2> /dev/null)"
+  if [ "$n_epoch" -ne 1 ] || ! [[ "$epoch" =~ $NB_DIGITS_RE ]] || [ "$n_bound" -gt 1 ] \
+     || ! [[ "$bound" =~ $NB_DIGITS_RE ]] || [ "$bound" -gt "$NB_MAX_AGE" ] || ! [[ "$now" =~ $NB_DIGITS_RE ]]; then
+    [ "$when" = start ] && echo "scaffold-run: bound: NOT READ -- session $short's record gives no readable time or bound ($rec)" >&2
+    return 0
+  fi
+  # What finishes that session's work: a closeout is not closed out again.
+  if [ "$n_co" -gt 0 ]; then next="/exit it; it is itself a closeout, so the work goes on in a new session: bin/scaffold-launch"
+  else next="/exit it, then bin/scaffold-launch --closeout"; fi
+  if [ -r "$NB_STAT" ]; then
+    while IFS= read -r l || [ -n "$l" ]; do
+      case "$l" in "btime "*) nbt=$((nbt + 1)); btime="${l#btime }" ;; esac
+    done < "$NB_STAT"
+  fi
+  if [ "$nbt" -eq 1 ] && [[ "$btime" =~ $NB_DIGITS_RE ]] && [ "$epoch" -lt "$btime" ]; then
+    echo "scaffold-run: PAST THE BOUND -- session $short was opened before this machine's last boot: it refuses every prompt. This run is not refused. To finish that session's work: $next" >&2
+    return 0
+  fi
+  left=$((epoch + bound - now))
+  if [ "$left" -ge 0 ]; then
+    [ "$when" = start ] && echo "scaffold-run: bound: session $short is good until $(nb_stamp $((epoch + bound))) ($((left / 60)) min left)" >&2
+    return 0
+  fi
+  echo "scaffold-run: PAST THE BOUND -- session $short's opening expired at $(nb_stamp $((epoch + bound))), $(( (0 - left) / 60 )) min ago: it refuses every prompt. This run is not refused. To finish that session's work: $next" >&2
+  return 0
+}
+name_bound start
+
 FINAL="$DIR/$(date -u +%Y%m%dT%H%M%SZ)-$$.run"
 # Written under a .part name and renamed when the trailer is on: a file named
 # *.run is always a finished record.
@@ -337,5 +422,6 @@ if ! write_trailer; then
   echo "scaffold-run: the command exited $rc, and its record could not be finished: $REC" >&2
   exit 74
 fi
+name_bound end
 echo "scaffold-run: exit $rc -- record $REC" >&2
 exit "$rc"

@@ -6,6 +6,72 @@ Versions are stamped in `VERSION`. Downstream projects check with
 Each entry names the rule **and the cost that produced it**. A rule without its
 cost gets deleted later by someone who doesn't know why it's there.
 
+## 1.20.0
+
+**Upgrade note:** `bin/scaffold-update`, commit, then launch. **Re-paste
+the Instructions field:** `PROJECT-INSTRUCTIONS.md` changed ("Claude
+Code sessions"). Synced files changed: `bin/scaffold-launch`,
+`bin/scaffold-run`, `.claude/hooks/prompt-gate`,
+`PROJECT-INSTRUCTIONS.md`. A session open across the update goes on
+under the new gate: a record with no `bound-seconds:` line is read as
+before. The launcher's exit 66 is new.
+
+**The 8-hour bound warns without a prompt, and a session it cut can be
+finished** (backlog item 166; `docs/specs/opening-before-the-session.md`,
+section 14). Three controls:
+
+- **Two timers.** At launch `bin/scaffold-launch` sets two transient
+  timers in the user's systemd, an hour before the bound and at it; each
+  sends a desktop notification that stays until dismissed. They are
+  stopped when the session ends. Where `systemd-run`, `systemctl` or
+  `notify-send` is missing, or a timer cannot be set, the launcher says
+  so, writes a `timer:` line in the record and opens the session all the
+  same.
+- **`bin/scaffold-run` names the bound** of the session that handed its
+  command over: good until when, or `PAST THE BOUND`, said again at the
+  end. It never refuses and never changes the exit.
+- **`bin/scaffold-launch --closeout`.** After `/exit`, it runs a fresh
+  opening and resumes the cut session's conversation as a fork under a
+  new session id and a one-hour bound (`bound-seconds: 3600` in its
+  record; the gate's new rule 7a). A closeout is not closed out again; a
+  session that has not ended is refused.
+
+*Cost: four closeouts lost (scaffolding 056; three sessions of a
+downstream project).
+The gate's only warning rode on a prompt in the session's last hour, and
+none of the four sessions received one: a session idle before its last
+hour, a run waiting at a question, a hand-over run two hours past the
+bound with the operator away, and a wait on a background task. Each
+then met the refusal with its closeout unwritten, and the conversation
+could not be carried into a new launch. A fifth came during the build:
+scaffolding 066's first launch, under 1.19.6's launcher, passed its
+bound waiting at an interrupted approval.* The alternatives weighed and
+not taken: the bound in the terminal's title (seen only while that
+window is in view); a longer bound (the opening it vouches for is then
+staler); `bin/scaffold-run` refusing past the bound (the command may be
+the one that closes the work out); resuming under the old session id
+(its ended record would have to be rewritten, and an ended record stays
+ended).
+
+**The gate's rule 7a: a record can shorten its bound and cannot lengthen
+it.** One line `bound-seconds: <digits>`, no greater than 28,800; two
+such lines or any other value refuse. Rule 7, the 8 hours, is unchanged
+and comes first. Read by the cold review: 2,862 records through the old
+gate and the new, and none passes the new that the old refused.
+
+**From the cold review, applied before this release.** A closeout
+requires the old session to have ended: the bound stops a session's
+prompts, not a turn already running. A closeout whose session never
+started is retried on the session it named. A timer recorded as not set
+is stopped at the end all the same. `tests/test-run` case 11 no longer
+depends on the machine's uptime, and a nested mutant run of
+`tests/test-launch` no longer calls the outer run's stub.
+
+*Read before the push:* a launch's timers listed and stopped (L8), and
+a real closeout launch, the first run of the interactive fork (L9).
+*Left open:* a real last hour's notification seen (L10); a closeout's
+`ran:` counts include the session it closes out and do not say so.
+
 ## 1.19.6
 
 **Upgrade note:** `bin/scaffold-update`, commit. No re-paste: no

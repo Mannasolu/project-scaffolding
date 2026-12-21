@@ -18,7 +18,27 @@
 # .claude/hooks/prompt-gate passes prompts only under this record. The
 # session log quotes the record.
 #
-# Usage: bin/scaffold-launch [--allow-dirty] [--probe-only] [--models <m1,m2,...>] [--probe-timeout <seconds>] [-- <arguments passed to claude>]
+# THE BOUND, AND WHAT WARNS OF IT (the spec's section 14). An opening is
+# good for 8 hours. At launch two transient timers are set in the user's
+# systemd (`systemd-run --user`), one an hour before the bound and one at
+# it; each sends a desktop notification (`notify-send`, urgency critical),
+# so a session that receives no prompt in its last hour is still warned.
+# They are stopped when the session ends. Where systemd-run, systemctl or
+# notify-send is missing, or a timer cannot be set, the launcher says so,
+# writes it in the record and opens the session all the same: the only
+# warning is then the gate's, which needs a prompt.
+#
+# --closeout: FINISH A SESSION THE BOUND CUT. /exit that session first: the
+# bound stops its prompts, not a turn already running. It takes the newest
+# launch in this repo (the pointer's), which must have ended and must not
+# itself be a closeout that ran; runs a fresh opening; and resumes that
+# session's conversation as a fork under a new session id, with a record of
+# its own that carries `closeout-of: <the old id>` and `bound-seconds:
+# 3600`. The gate holds that session to one hour, and the timers are set at
+# ten minutes before it and at it. The tree is not required to be clean
+# (a closeout finishes uncommitted work). The old record is never written.
+#
+# Usage: bin/scaffold-launch [--allow-dirty] [--closeout] [--probe-only] [--models <m1,m2,...>] [--probe-timeout <seconds>] [-- <arguments passed to claude>]
 #
 # Run in your own terminal, from anywhere inside the repo. Never inside a
 # session: an agent that ran this would open an interactive session in its
@@ -45,6 +65,10 @@
 #        variable set that could turn the session's hooks off
 #   65   the tree: not a git repository, a repo whose name begins with a
 #        dot, a git read that failed, or not clean without --allow-dirty
+#   66   --closeout found nothing to close out: no pointer, no record, a
+#        probe's record, no transcript, a launch that has not ended (unless
+#        it is from before the last boot), or one that is itself a closeout
+#        and ran. Nothing probed, nothing launched
 #   69   jq, setsid or timeout is not on PATH, or the boot-time file gives
 #        no boot time
 #   70   could not proceed: the version read failed, hit its bound, or is
@@ -88,12 +112,24 @@ FETCH_BOUND=60       # the literal in the fetch line below is what runs
 LETTERS_BOUND=60
 READER_BOUND="${SCAFFOLD_LAUNCH_READER_BOUND:-420}"
 MAX_AGE=28800
+# The gate holds the same two numbers: an opening's bound, and the bound a
+# closeout's record names for itself (prompt-gate, rules 7 and 7a).
+CLOSEOUT_BOUND=3600
+BOUND="$MAX_AGE"     # this launch's bound
+WARN_BEFORE=3600     # the first timer, this long before the bound
+TIMER_BOUND=10       # each call to systemd-run and systemctl
 FLOOR="2.1.295"
 
 usage() {
   cat <<'USAGE'
-Usage: bin/scaffold-launch [--allow-dirty] [--probe-only] [--models <m1,m2,...>] [--probe-timeout <seconds>] [-- <arguments passed to claude>]
+Usage: bin/scaffold-launch [--allow-dirty] [--closeout] [--probe-only] [--models <m1,m2,...>] [--probe-timeout <seconds>] [-- <arguments passed to claude>]
 
+  --closeout                  finish the newest session here, which the
+                              8-hour bound cut or which has ended: a fresh
+                              opening, then that conversation resumed under
+                              a new session id and a one-hour bound. The
+                              tree need not be clean. A closeout is not
+                              closed out again
   --models <m1,m2,...>        the order to probe; each name lower case
                               letters, digits, '.' and '-'
                               (default: the script's DEFAULT_ORDER)
@@ -171,11 +207,13 @@ ORDER="$DEFAULT_ORDER"
 PROBE_TIMEOUT=60
 ALLOW_DIRTY=false
 PROBE_ONLY=false
+CLOSEOUT=false
 PASS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --help) usage; exit 0 ;;
     --allow-dirty) ALLOW_DIRTY=true; shift ;;
+    --closeout) CLOSEOUT=true; shift ;;
     --probe-only) PROBE_ONLY=true; shift ;;
     --models)
       [ $# -ge 2 ] || usage_error "--models needs a value"
@@ -198,6 +236,15 @@ if ! [[ "$READER_BOUND" =~ ^[1-9][0-9]{0,2}$ ]]; then
   usage_error "SCAFFOLD_LAUNCH_READER_BOUND: '$READER_BOUND' is not an integer from 1 to 999"
 fi
 IFS=, read -r -a MODELS <<< "$ORDER"
+DIRTY_WHY="--allow-dirty"
+if $CLOSEOUT; then
+  $PROBE_ONLY && usage_error "--closeout and --probe-only are not given together"
+  # A closeout finishes uncommitted work: its tree is not required clean.
+  $ALLOW_DIRTY || DIRTY_WHY="--closeout"
+  ALLOW_DIRTY=true
+  BOUND="$CLOSEOUT_BOUND"
+  WARN_BEFORE=$((CLOSEOUT_BOUND / 6))
+fi
 # Refused after --: another session's id (the transcript would not be this
 # launch's), what the launcher sets itself, a session that would not run
 # under this process in this terminal, a worktree (the transcript's
@@ -426,15 +473,89 @@ check_tree() {
   fi
   n="$(printf '%s\n' "$listing" | wc -l)"; n="$((n))"
   if $ALLOW_DIRTY; then
-    echo "tree:     NOT CLEAN, --allow-dirty given -- $n paths (listed below)"
+    echo "tree:     NOT CLEAN, $DIRTY_WHY given -- $n paths (listed below)"
     printf '%s\n' "$listing" | indent
-    TREE_RECORD="not clean, --allow-dirty given ($n paths)"
+    TREE_RECORD="not clean, $DIRTY_WHY given ($n paths)"
     return 0
   fi
   echo "tree:     NOT CLEAN -- $n paths (listed below)"
   printf '%s\n' "$listing" | indent
   echo "commit first, or pass --allow-dirty for a session that must finish uncommitted work" >&2
   exit 65
+}
+
+# ---- the closeout launch: what it closes out (section 14) ------------------
+# Read before the opening and before any probe, so a refusal spends
+# nothing. The old record is read and never written.
+CLOSEOUT_OF=""
+closeout_error() { echo "scaffold-launch: --closeout: $1. Nothing probed, nothing launched" >&2; exit 66; }
+# CO_*: one record's lines, as read_closeout_record leaves them.
+CO_ENDED=0; CO_OF_N=0; CO_OF=""; CO_PROBE=0; CO_EPOCH_N=0; CO_EPOCH=""
+read_closeout_record() {  # <record path>
+  local l
+  CO_ENDED=0; CO_OF_N=0; CO_OF=""; CO_PROBE=0; CO_EPOCH_N=0; CO_EPOCH=""
+  while IFS= read -r l || [ -n "$l" ]; do
+    case "$l" in
+      "ended: "*) CO_ENDED=$((CO_ENDED + 1)) ;;
+      "closeout-of: "*) CO_OF_N=$((CO_OF_N + 1)); CO_OF="${l#closeout-of: }" ;;
+      "probe-of: "*) CO_PROBE=$((CO_PROBE + 1)) ;;
+      "opening-epoch: "*) CO_EPOCH_N=$((CO_EPOCH_N + 1)); CO_EPOCH="${l#opening-epoch: }" ;;
+    esac
+  done < "$1"
+}
+closeout_record_of() {  # <id>: prints the record's path, or refuses
+  local rec="$STATE/$REPO/$1.record"
+  if [ -L "$rec" ] || [ ! -f "$rec" ] || [ ! -r "$rec" ]; then
+    closeout_error "session $1 has no readable record at $rec"
+  fi
+  printf '%s' "$rec"
+}
+transcript_of() { printf '%s' "$CONFIG_DIR/projects/${TOP//[^A-Za-z0-9]/-}/$1.jsonl"; }
+read_closeout() {
+  local ptr="$STATE/$REPO.latest" id="" rec path first
+  if [ -L "$ptr" ] || [ ! -f "$ptr" ] || [ ! -r "$ptr" ]; then
+    closeout_error "no launch is recorded for $REPO (no pointer that is a readable regular file at $ptr)"
+  fi
+  IFS= read -r id < "$ptr" || true
+  [[ "$id" =~ $UUID_RE ]] || closeout_error "the pointer at $ptr does not hold a session id"
+  rec="$(closeout_record_of "$id")" || exit 66
+  read_closeout_record "$rec"
+  [ "$CO_PROBE" -eq 0 ] || closeout_error "the newest record here, $id, is a probe's, not a session's"
+  if [ "$CO_OF_N" -gt 0 ]; then
+    # The newest launch is itself a closeout. One that ran is not closed
+    # out again. One whose session never started (it ended and left no
+    # transcript: the fork was refused, or failed at its start) closed
+    # nothing out, and the session it names is closed out in its place.
+    first="$id"
+    if [ "$CO_ENDED" -eq 0 ] || [ -e "$(transcript_of "$id")" ] || [ -L "$(transcript_of "$id")" ] \
+       || [ "$CO_OF_N" -ne 1 ] || ! [[ "$CO_OF" =~ $UUID_RE ]]; then
+      closeout_error "the newest launch here, $id, is itself a closeout, and a closeout is not closed out again: open a new session with bin/scaffold-launch"
+    fi
+    id="$CO_OF"
+    rec="$(closeout_record_of "$id")" || exit 66
+    read_closeout_record "$rec"
+    if [ "$CO_PROBE" -ne 0 ] || [ "$CO_OF_N" -ne 0 ]; then
+      closeout_error "the closeout $first names $id, which is not an ordinary session's record"
+    fi
+    echo "closeout: the closeout $first never started a session (it left no transcript); closing out the session it named"
+  fi
+  if [ "$CO_ENDED" -eq 0 ]; then
+    # No end: its launcher is still running, or was killed. The gate stops
+    # that session's prompts past its bound, not a turn already running,
+    # so only a record from before the last boot is known to be dead.
+    if [ "$CO_EPOCH_N" -ne 1 ] || ! [[ "$CO_EPOCH" =~ $DIGITS_RE ]]; then
+      closeout_error "session $id has not ended and its record gives no readable time: /exit that session first"
+    fi
+    if [ "$CO_EPOCH" -ge "$BTIME" ]; then
+      closeout_error "session $id has not ended: /exit that session first, then run this again (a turn already running is not stopped by the bound)"
+    fi
+  fi
+  path="$(transcript_of "$id")"
+  if [ -L "$path" ] || [ ! -f "$path" ] || [ ! -r "$path" ] || [ ! -s "$path" ]; then
+    closeout_error "session $id has no transcript to resume (a readable, regular file that is not empty) at $path"
+  fi
+  CLOSEOUT_OF="$id"
+  echo "closeout: of session $id -- a fresh opening, then its conversation under a new id and a bound of $BOUND s"
 }
 
 # ---- 4.1 step 2: the registration, and the settings files read with it ----
@@ -1025,13 +1146,16 @@ write_record_and_pointer() {
   # preview, then the sections in the order they ran. Written beside its
   # final name, read back by hash, renamed; before the record, which
   # carries its hash.
-  good="$(stamp_of $((OPEN_START + MAX_AGE)))"
+  good="$(stamp_of $((OPEN_START + BOUND)))"
   filed_n="$N_FILED"; [ "$filed_n" = "-" ] && filed_n=0
   OPENING_TMP="$dir/$UUID.opening.tmp"; OPENING_FILE="$dir/$UUID.opening"
   head="== opening: run by bin/scaffold-launch before this session, as the operator"$'\n'
   head+="ran: $(stamp_of "$OPEN_START") to $(stamp_of "$OPEN_END")"$'\n'
   head+="good until: $good; after it the gate refuses every prompt -- /exit and run the launcher again"$'\n'
   head+="session: $UUID"$'\n'
+  if $CLOSEOUT; then
+    head+="closeout of: $CLOSEOUT_OF -- that conversation, resumed under this id and a bound of $BOUND s; a closeout is not closed out again"$'\n'
+  fi
   head+="gate: $(oneline "$VERDICT")"$'\n'
   head+="fetch exit: $FETCH_RC | behind upstream: $BEHIND | reader exit: $READER_RC | check exit: $CHECK_RC | letters filed: $filed_n"$'\n'
   head+="whole text: $(oneline "$OPENING_FILE")"$'\n'
@@ -1053,6 +1177,10 @@ write_record_and_pointer() {
   text+="opening: $(oneline "$VERDICT")"$'\n'
   text+="opening-ran: $(stamp_of "$OPEN_START") $(stamp_of "$OPEN_END")"$'\n'
   text+="opening-epoch: $OPEN_START"$'\n'
+  if $CLOSEOUT; then
+    text+="closeout-of: $CLOSEOUT_OF"$'\n'
+    text+="bound-seconds: $BOUND"$'\n'
+  fi
   text+="fetch: $FETCH_RC"$'\n'
   text+="behind: $BEHIND"$'\n'
   text+="reader-path: $(oneline "${READER:-none}")"$'\n'
@@ -1110,7 +1238,14 @@ write_record_and_pointer() {
 # ---- the session, in the foreground, not exec -----------------------------
 SESSION_EXIT=0
 run_session() {
-  "$CLAUDE" --model "$LAUNCH_MODEL" --session-id "$UUID" "${PASS[@]}"
+  if $CLOSEOUT; then
+    # A fork: the old conversation under the id chosen here. Read on Claude
+    # Code 2.1.330 in print mode (scaffolding 066): the three flags are
+    # accepted together and the gate is given the new id.
+    "$CLAUDE" --model "$LAUNCH_MODEL" --resume "$CLOSEOUT_OF" --fork-session --session-id "$UUID" "${PASS[@]}"
+  else
+    "$CLAUDE" --model "$LAUNCH_MODEL" --session-id "$UUID" "${PASS[@]}"
+  fi
   SESSION_EXIT=$?
 }
 
@@ -1121,6 +1256,91 @@ N_APPENDED=0
 append() {
   if printf '%s\n' "$1" >> "$REC"; then N_APPENDED=$((N_APPENDED + 1))
   else echo "scaffold-launch: could not append to $REC: $1" >&2; fi
+}
+
+# ---- the two timers (section 14): a warning that needs no prompt ----------
+# Set after the record and its pointer, before the session; stopped at
+# `ended:`. A timer is by the wall clock (--on-calendar), as the gate's age
+# is: a suspended machine's sleep counts, and a timer whose time passed in
+# that sleep fires at the wake. Each call is bounded. Nothing here stops
+# the launch: what could not be set is said on the terminal and written in
+# the record, one `timer: ` line each. The units outlive a killed launcher,
+# and then fire for a record that has no end, which is what that record is.
+TIMER_UNITS=()   # set: systemd-run exited 0
+TIMER_UNSURE=()  # tried and not known set: stopped at the end all the same
+timer_note() { append "timer: $1"; echo "timer:    $1"; }
+set_one_timer() {  # <warn|end> <epoch> <title> <body>
+  local unit="scaffold-bound-$UUID-$1" spec rc
+  if ! spec="$(date -u -d "@$2" '+%Y-%m-%d %H:%M:%S UTC')" || [ -z "$spec" ]; then
+    timer_note "$1 NOT SET: the time $2 could not be written"
+    return 0
+  fi
+  timeout -k 2 "$TIMER_BOUND" systemd-run --user --collect --unit="$unit" --on-calendar="$spec" \
+    --timer-property=AccuracySec=1s --description="scaffold-launch: the $1 timer of session $UUID" \
+    notify-send -u critical -a scaffold-launch "$3" "$4" < /dev/null > "$SCRATCH/timer.out" 2>&1
+  rc=$?
+  if [ "$rc" -eq 0 ]; then
+    TIMER_UNITS+=("$unit.timer")
+    timer_note "$1 set for $(stamp_of "$2") ($unit.timer)"
+  else
+    # A call ended at its bound may have made the unit before it was ended.
+    TIMER_UNSURE+=("$unit.timer")
+    timer_note "$1 NOT SET (systemd-run exit $rc; 124 is its ${TIMER_BOUND} s bound): $(oneline "$(cat "$SCRATCH/timer.out")")"
+  fi
+}
+set_timers() {
+  local tool now end warn mins short="${UUID%%-*}" at after name
+  for tool in systemd-run systemctl notify-send; do
+    if ! command -v "$tool" > /dev/null; then
+      timer_note "NONE SET: $tool is not on PATH. The only warning is the gate's, which needs a prompt"
+      return 0
+    fi
+  done
+  now="$(date +%s)"; end=$((OPEN_START + BOUND)); warn=$((end - WARN_BEFORE)); mins=$((WARN_BEFORE / 60))
+  at="$(date -d "@$end" +%H:%M)"
+  # The repo's name is the one text here the launcher did not write. It
+  # stands after the title's first words, so a leading dash is no option
+  # to notify-send; a `$` in it is written as `_`, since systemd expands
+  # `$NAME` in a command's arguments.
+  name="$(oneline "$REPO")"; name="${name//\$/_}"
+  if $CLOSEOUT; then after="/exit. A closeout is not closed out again: the work goes on in a new session"
+  else after="/exit, then: bin/scaffold-launch --closeout"; fi
+  if [ "$warn" -gt "$now" ]; then
+    set_one_timer warn "$warn" "$mins minutes left: $name" "Session $short is good until $at. Begin the closeout now."
+  else
+    timer_note "warn NOT SET: its time, $(stamp_of "$warn"), has passed"
+  fi
+  if [ "$end" -gt "$now" ]; then
+    set_one_timer end "$end" "Time is up: $name" "Session $short refuses every prompt from $at. $after"
+  else
+    timer_note "end NOT SET: its time, $(stamp_of "$end"), has passed"
+  fi
+}
+# Exit 5 is systemctl's for a unit that is not loaded: a timer that fired
+# and was collected, or one that was never made (read on systemd 259,
+# scaffolding 066). A timer recorded NOT SET is stopped too, and only a
+# stop that found it, or failed, is written.
+stop_timers() {
+  local u rc
+  for u in "${TIMER_UNITS[@]}"; do
+    timeout -k 2 "$TIMER_BOUND" systemctl --user stop "$u" < /dev/null > "$SCRATCH/timer.out" 2>&1
+    rc=$?
+    case "$rc" in
+      0) append "timer: stopped $u" ;;
+      5) append "timer: already gone $u" ;;
+      *) append "timer: COULD NOT BE STOPPED $u (systemctl exit $rc)"
+         echo "scaffold-launch: the timer $u could not be stopped (systemctl exit $rc; 124 is its ${TIMER_BOUND} s bound) and may still notify: $(oneline "$(cat "$SCRATCH/timer.out")")" >&2 ;;
+    esac
+  done
+  for u in "${TIMER_UNSURE[@]}"; do
+    timeout -k 2 "$TIMER_BOUND" systemctl --user stop "$u" < /dev/null > "$SCRATCH/timer.out" 2>&1
+    rc=$?
+    case "$rc" in
+      0) append "timer: stopped $u (it was recorded NOT SET, and was there)" ;;
+      5) ;;
+      *) append "timer: NOT KNOWN GONE $u (recorded NOT SET; systemctl exit $rc)" ;;
+    esac
+  done
 }
 # Each transcript line is parsed alone, so one unparsable line is counted
 # and the rest are still read. The parse result is wrapped in an array, so a
@@ -1161,10 +1381,12 @@ after_session() {
   if ! printf '%s\n' "ended: $(now_stamp)" >> "$REC"; then
     if ! printf '%s\n' "ended: $(now_stamp)" >> "$REC"; then
       echo "scaffold-launch: could not end the record at $REC; a resume of this session would pass the gate -- remove the record" >&2
+      { stop_timers; }
       exit 73
     fi
   fi
   N_APPENDED=$((N_APPENDED + 1))
+  stop_timers
   append "exit: $SESSION_EXIT"
   slug="${TOP//[^A-Za-z0-9]/-}"
   path="$CONFIG_DIR/projects/$slug/$UUID.jsonl"
@@ -1266,6 +1488,7 @@ after_session() {
 
 # ---- the run --------------------------------------------------------------
 check_tree  # before any probe and before the opening
+if $CLOSEOUT; then read_closeout; fi  # before the opening too: a refusal spends nothing
 clear_probe_records  # at the start: a killed launcher's probe record is an open record (4.4)
 if ! $PROBE_ONLY; then
   read_registration   # 4.1 step 2
@@ -1289,6 +1512,7 @@ fi
 write_record_and_pointer  # the saved opening, the record, the pointer
 echo "launch:   $LAUNCH_MODEL, session $UUID"
 echo "record:   $REC"
+set_timers
 run_session
 after_session
 exit "$SESSION_EXIT"

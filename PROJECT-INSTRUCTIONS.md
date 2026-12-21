@@ -149,7 +149,10 @@ through one adapter command, which tries an ordered list of providers.
 the operator's terminal and opens only on an open verdict. The gate
 refuses prompts in a session the launcher did not open, one whose launch
 ended, and one past its "good until" time or the last boot. Begin the
-closeout an hour before that time. Never `/clear`; `/exit` and launch again.
+closeout an hour before that time; the launcher sets a desktop
+notification then and at the bound. A session the bound cut is ended
+with `/exit` and finished with `bin/scaffold-launch --closeout`: a fresh
+opening, the same conversation, one hour. Never `/clear`; `/exit` and launch again.
 
 **When the opening is blocked behind upstream,** bring the repo current
 in your terminal, from its directory, then launch again:
