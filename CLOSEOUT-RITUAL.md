@@ -127,11 +127,23 @@ several specific corrections usually collapse into one general principle.
    the order of work across all of them** -- a decision, never a choice
    offered: each entry names what that session does and why it holds its
    position. The operator cannot weigh one project against another from
-   inside one of them. A project created during the session gets
-   its own closeout first: its brief brought current and its opening block
-   written. *Cost: a closeout named its own next session, then added that
-   another project would serve the objective better; the same brief was read
-   two ways in two chats.*
+   inside one of them. *Cost: a closeout named its own next session, then
+   added that another project would serve the objective better; the same
+   brief was read two ways in two chats.*
+
+   **A project created during the session has a current brief and an
+   opening block before this session ends.** Where the tool that created
+   it wrote them, they stand as written; where nothing wrote them, this
+   session does. Whatever more its first session needs goes to it as a
+   founding letter: a letter between projects like any other, written
+   and committed here before that project's first launch. That project's
+   entry in the order of work names the letter in the text to type after
+   `start`. Where a session may write only in its own repo, the letter is
+   the whole route, and the session writes nothing in the new project's
+   tree. *Cost: this step once asked the founding session to bring the
+   new project's brief current itself. Where a session may write only in
+   its own repo, each of those writes was refused; the input went by
+   letter, and the step still named the refused route.*
 
    **What is next is handed over as the commands and text themselves.**
    Every entry in the order of work, and route A of the brief's opening

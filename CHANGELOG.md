@@ -6,6 +6,45 @@ Versions are stamped in `VERSION`. Downstream projects check with
 Each entry names the rule **and the cost that produced it**. A rule without its
 cost gets deleted later by someone who doesn't know why it's there.
 
+## 1.19.6
+
+**Upgrade note:** `bin/scaffold-update`, commit. No re-paste: no
+instruction file changed. One synced file changed,
+`CLOSEOUT-RITUAL.md`.
+
+**A project created during a session has a current brief and an opening
+block before the session ends; anything more goes to it as a founding
+letter** (`CLOSEOUT-RITUAL.md`, step 7; backlog item 217). Where the
+creating tool wrote the brief it stands; where nothing did, the session
+writes it. The letter is written and committed in the founding repo
+before the new project's first launch, and that project's entry in the
+order of work names it in the text to type after `start`. Where a
+session may write only in its own repo, the letter is the whole route. *Cost: the step asked the founding session to bring the
+new project's brief current itself. On a machine whose agent policy
+keeps a session's writes inside its own repo, three writes were
+refused; the input went by letter, and the ritual still named the
+refused route.* The alternative weighed and not taken: the founding
+tool taking the letter as an argument. It would make a second way to
+file a letter beside `bin/scaffold-file-letter`, and a founding letter
+is often written after the founding, from what the founding showed.
+
+**Upstream only, not synced: `bin/scaffold-init` writes a `.gitignore`**
+(backlog item 216) naming Claude Code's local settings file and the
+eleven empty placeholders an agent sandbox mounts at the root of a
+session's tree. *Cost: a project born of init had no ignore file, so
+its first `git add -A` in or beside a sandboxed session would stage
+eleven empty files, `.mcp.json` and `.gitmodules` among them; the first
+project founded this way was asked to write its own by letter.*
+`tests/test-scaffold-init-opening` case 20 failed on the old init,
+passes on the new one, and its mutant (the heredoc deleted: the old
+init but for a blank line) is killed on the assertions that name the
+file and the placeholders, not on the case's fixture. The names are read from upstream's own
+`.gitignore` and the created file's list is compared with them whole.
+Git's user-level excludes are switched off for the case, since one on
+the build machine hid a file the case reads. *Left open (backlog item
+230): the public export's template carries no `.gitignore`, so a
+project made from the template button is not covered.*
+
 ## 1.19.5
 
 **Upgrade note:** `bin/scaffold-update`, commit. No re-paste: no
