@@ -128,6 +128,10 @@ if [ "${#records[@]}" -eq 1 ] && regular "${records[0]}" && [ -r "${records[0]}"
     echo "== opening: a launcher probe; nothing to show"
     finish
   fi
+  if has_line "$R" 'wrapped-for: '; then
+    echo "== opening: a command wrapped by bin/scaffold-launch (for $(value_of "$R" 'wrapped-for: ')); no opening ran for it, and the gate passes it while its record stands"
+    finish
+  fi
   if ! has_line "$R" 'opening: '; then
     echo "== opening: this session was opened before this release; its opening ran in the session, under the earlier hook"
     finish

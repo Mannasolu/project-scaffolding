@@ -38,7 +38,36 @@
 # ten minutes before it and at it. The tree is not required to be clean
 # (a closeout finishes uncommitted work). The old record is never written.
 #
+# THE MANAGED DIRECTORY (the spec's section 15). Where the machine carries
+# Claude Code's managed settings directory, every launch and every wrapped
+# command first compares it with a root-owned manifest kept outside it: each
+# file's sha256, mode and owner, each directory's mode and owner, and
+# nothing there that the manifest does not list. A difference blocks (exit
+# 76) before the opening runs. A managed copy of session-start or
+# prompt-gate that differs from this repo's own at HEAD is a finding in the
+# opening and does not block. With neither the directory nor the manifest
+# there, the opening says so in one line. The two paths are named once, at
+# MANAGED_DIR and MANIFEST below.
+#
+# --wrap <caller> -- <command> [arguments]: ONE COMMAND UNDER A LAUNCH
+# RECORD (section 15). Under a managed gate a session the launcher did not
+# open is refused, so a caller that starts one of its own (a cold review, an
+# agent's adapter, a one-shot start) starts it through this form. No opening
+# runs and no model is probed. The launcher reads the managed directory,
+# makes a session id, writes a record that names the caller, runs the
+# command from the directory it was called in with `--session-id <id>`
+# placed after the command's first word, and removes the record when the
+# command returns. The command's standard output is its own: every line of
+# the launcher's goes to standard error. Its exit is the command's. The
+# record is good for one hour unless --wrap-bound names another time (8
+# hours at most): the gate holds it to that, so a record left by a launcher
+# that was killed outright stands no longer.
+# IT IS FOR A CALLER'S COMMAND, NOT FOR A WORKING SESSION: it runs no
+# opening, reads no letters and sets no timers. A working session is opened
+# by the launcher with no --wrap.
+#
 # Usage: bin/scaffold-launch [--allow-dirty] [--closeout] [--probe-only] [--models <m1,m2,...>] [--probe-timeout <seconds>] [-- <arguments passed to claude>]
+#        bin/scaffold-launch --wrap <caller> [--wrap-bound <seconds>] -- <command> [arguments]
 #
 # Run in your own terminal, from anywhere inside the repo. Never inside a
 # session: an agent that ran this would open an interactive session in its
@@ -60,9 +89,12 @@
 #
 # Exit codes:
 #   the session's own   the session ran; its code is passed through unchanged
+#                       (under --wrap: the command's own, and the launcher's
+#                       last line on standard error names it)
 #   0    --probe-only found an available model, or --help
 #   64   usage, a refused pass-through argument, run inside a session, or a
-#        variable set that could turn the session's hooks off
+#        variable set that could turn the session's hooks off; under --wrap,
+#        a command that names a session id of its own
 #   65   the tree: not a git repository, a repo whose name begins with a
 #        dot, a git read that failed, or not clean without --allow-dirty
 #   66   --closeout found nothing to close out: no pointer, no record, a
@@ -77,7 +109,8 @@
 #   73   a file under the state directory could not be written, read back
 #        by hash, or removed; or the record could not be ended
 #   75   every model in the order is UNAVAILABLE: the work waits
-#   76   the opening is blocked; nothing probed, nothing launched
+#   76   the opening is blocked, or the managed directory does not match its
+#        manifest; nothing probed, nothing launched, no command run
 #   77   inbound letters were filed; commit them and run the launcher again
 #   78   the configuration is unusable: the hooks' registration, a settings
 #        file read with it, or .claude/opening.conf at HEAD
@@ -102,6 +135,13 @@ DEFAULT_ORDER=fable,opus
 # else in this file: the suite replaces that one literal to choose a file.
 STAT=/proc/stat
 
+# The managed directory, its manifest and the uid that must own the
+# manifest: each is written once, on the three lines below, and nowhere else
+# in this file. The suite replaces each literal to choose a fixture.
+MANAGED_DIR=/etc/claude-code
+MANIFEST=/etc/scaffolding/managed.manifest
+MANIFEST_UID=0
+
 # unset means claude; set and empty is an error (exit 127), never a default
 CLAUDE="${SCAFFOLD_CLAUDE-claude}"
 STATE_ROOT="${XDG_STATE_HOME:-${HOME:-}/.local/state}/scaffolding"
@@ -123,8 +163,25 @@ FLOOR="2.1.295"
 usage() {
   cat <<'USAGE'
 Usage: bin/scaffold-launch [--allow-dirty] [--closeout] [--probe-only] [--models <m1,m2,...>] [--probe-timeout <seconds>] [-- <arguments passed to claude>]
+       bin/scaffold-launch --wrap <caller> [--wrap-bound <seconds>] -- <command> [arguments]
 
-  --closeout                  finish the newest session here, which the
+  --wrap <caller> -- <command> [arguments]
+                              run one command that starts a session of its
+                              own, under a launch record that names the
+                              caller (lower case letters, digits, '.', '_'
+                              and '-'). No opening, no probe: it is for a
+                              caller's command, not for a working session.
+                              The command's first word is an executable
+                              file; the id is given to it as `--session-id
+                              <id>` after that word; the record is removed
+                              when the command returns; the command runs in
+                              the directory this was called from, and its
+                              exit is this exit. Given with no other option
+                              but --wrap-bound. Everything the launcher
+                              prints goes to standard error
+  --wrap-bound <seconds>      beside --wrap: how long the record is good
+                              for, 1 to 28800 (default 3600)
+  --closeout                 finish the newest session here, which the
                               8-hour bound cut or which has ended: a fresh
                               opening, then that conversation resumed under
                               a new session id and a one-hour bound. The
@@ -135,7 +192,8 @@ Usage: bin/scaffold-launch [--allow-dirty] [--closeout] [--probe-only] [--models
                               (default: the script's DEFAULT_ORDER)
   --probe-timeout <seconds>   the bound on each probe, 1 to 600 (default 60)
   --allow-dirty               open the session although the tree is not clean
-                              (the project's own check then does not run)
+                              (the project's own check then runs only when
+                              its own file equals HEAD's)
   --probe-only                probe and print the verdicts; run no opening,
                               write no record, open no session
   --                          everything after it is passed to claude
@@ -208,10 +266,25 @@ PROBE_TIMEOUT=60
 ALLOW_DIRTY=false
 PROBE_ONLY=false
 CLOSEOUT=false
+WRAP=""          # the caller's name under --wrap; empty otherwise
+WRAP_BOUND=3600  # the seconds a wrap record is good for (its bound-seconds line)
+WRAP_BOUND_GIVEN=false
 PASS=()
+N_BEFORE=0       # the arguments before --
+for a in "$@"; do [ "$a" = "--" ] && break; N_BEFORE=$((N_BEFORE + 1)); done
 while [ $# -gt 0 ]; do
   case "$1" in
-    --help) usage; exit 0 ;;
+    --help)
+      # beside --wrap the usage would go to the command's standard output
+      [ -z "$WRAP" ] || usage_error "--wrap is given with no other option but --wrap-bound"
+      usage; exit 0 ;;
+    --wrap)
+      [ $# -ge 2 ] || usage_error "--wrap needs the caller's name"
+      WRAP="$2"; shift 2
+      [ -n "$WRAP" ] || usage_error "--wrap needs the caller's name" ;;
+    --wrap-bound)
+      [ $# -ge 2 ] || usage_error "--wrap-bound needs a value"
+      WRAP_BOUND="$2"; WRAP_BOUND_GIVEN=true; shift 2 ;;
     --allow-dirty) ALLOW_DIRTY=true; shift ;;
     --closeout) CLOSEOUT=true; shift ;;
     --probe-only) PROBE_ONLY=true; shift ;;
@@ -261,7 +334,50 @@ fi
 # that is really another option's value is given as --option=value, which
 # is matched on the option's name alone; a number (-5) is not a cluster.
 REFUSED_LONG=(--resume --continue --fork-session --from-pr --teleport --session-id --model --print --bg --background --desktop --cloud --environment --help --version --worktree --tmux --bare --safe-mode --restricted --setting-sources --settings --init-only)
+# --wrap: the command is the caller's, with its own print mode, model and
+# settings, so the list above is not held against it. What is refused is a
+# command that names a session of its own, since the record would then
+# describe another session; and from here on every line the launcher
+# prints goes to standard error, the command's standard output kept on 3.
+if [ -n "$WRAP" ]; then
+  [[ "$WRAP" =~ ^[a-z0-9][a-z0-9._-]{0,63}$ ]] \
+    || usage_error "--wrap: '$(oneline "$WRAP")' is not a caller's name (lower case letters, digits, '.', '_' and '-', 64 at most)"
+  n_want=2; $WRAP_BOUND_GIVEN && n_want=4
+  [ "$N_BEFORE" -eq "$n_want" ] || usage_error "--wrap is given with no other option but --wrap-bound: --wrap <caller> [--wrap-bound <seconds>] -- <command> [arguments]"
+  if ! [[ "$WRAP_BOUND" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$WRAP_BOUND" -gt "$MAX_AGE" ]; then
+    usage_error "--wrap-bound: '$(oneline "$WRAP_BOUND")' is not an integer from 1 to $MAX_AGE"
+  fi
+  [ "${#PASS[@]}" -ge 1 ] || usage_error "--wrap needs a command after --"
+  [ -n "${PASS[0]}" ] || usage_error "--wrap: the command's first word is empty"
+  # The words that name a session, refused as the list above refuses them:
+  # whole, as --option=value, abbreviated (whether the CLI takes unique
+  # prefixes is unread), and inside a cluster of short options (-rNAME,
+  # -pc), since a cluster can hide -r or -c. A number (-5) is no cluster.
+  # A command whose own -r or -c means something else cannot be wrapped.
+  WRAP_REFUSED=(--session-id --resume --continue --fork-session --from-pr --teleport)
+  for a in "${PASS[@]:1}"; do
+    name="${a%%=*}"
+    case "$a" in
+      -[0-9]*) ;;
+      -[!-]?*) usage_error "--wrap: the command carries $a (short options are written apart, one per argument: a cluster can hide -r or -c)" ;;
+    esac
+    case "$name" in
+      -r|-c) usage_error "--wrap: the command carries $a (a session id of its own; the record would describe another session)" ;;
+    esac
+    if [ "${#name}" -ge 3 ] && [ "${name#--}" != "$name" ]; then
+      for r in "${WRAP_REFUSED[@]}"; do
+        if [ "${r#"$name"}" != "$r" ]; then
+          usage_error "--wrap: the command carries $a (a session id of its own, or an abbreviation of $r; the record would describe another session)"
+        fi
+      done
+    fi
+  done
+  exec 3>&1 1>&2
+elif $WRAP_BOUND_GIVEN; then
+  usage_error "--wrap-bound is given only beside --wrap"
+fi
 for a in "${PASS[@]}"; do
+  [ -z "$WRAP" ] || break
   case "$a" in
     -[0-9]*) ;;
     -[!-]?*) usage_error "refused after --: $a (short options are written apart, one per argument; a value that begins with a dash is given as --option=value)" ;;
@@ -337,8 +453,10 @@ case "$CONFIG_DIR" in /*) ;; *) CONFIG_DIR="$PWD/$CONFIG_DIR"; export CLAUDE_CON
 # ---- the scratch directory and the handler, before anything that waits -----
 SCRATCH="$(mktemp -d)" || { echo "scaffold-launch: no scratch directory" >&2; exit 70; }
 PROBE_REC=""
+WRAP_REC=""
 on_exit() {
   [ -n "$PROBE_REC" ] && rm -f -- "$PROBE_REC"
+  [ -n "$WRAP_REC" ] && rm -f -- "$WRAP_REC"
   rm -rf "${SCRATCH:?}"
 }
 trap on_exit EXIT
@@ -407,7 +525,9 @@ if ! TOP="$(GIT_OPTIONAL_LOCKS=0 git rev-parse --show-toplevel)"; then
   exit 65
 fi
 REPO="$(basename "$TOP")"
-cd "$TOP" || { echo "scaffold-launch: cannot enter $TOP" >&2; exit 65; }
+# A wrapped command runs where its caller stood; everything else runs from
+# the top level.
+[ -n "$WRAP" ] || cd "$TOP" || { echo "scaffold-launch: cannot enter $TOP" >&2; exit 65; }
 echo "repo:     $TOP"
 case "$REPO" in
   .*) echo "scaffold-launch: the repo's directory name begins with a dot ($REPO); the hooks would not find its records. Nothing probed" >&2
@@ -791,6 +911,30 @@ reader_why() {
     *) printf '%s' "unnamed exit" ;;
   esac
 }
+# check_is_heads: the declared check's file in the tree is a regular,
+# executable file, not a link, whose bytes are those of HEAD's blob. On a
+# failure CHECK_DIFFERS says which. A git read that fails is exit 65.
+CHECK_DIFFERS=""
+CHECK_NOTE=""
+check_is_heads() {
+  local f="$TOP/$CHECK"
+  if [ -L "$f" ] || [ ! -f "$f" ]; then CHECK_DIFFERS="the check's file is not a regular file in the tree"; return 1; fi
+  if [ ! -x "$f" ]; then CHECK_DIFFERS="the check's file is not executable in the tree"; return 1; fi
+  if ! git cat-file blob "HEAD:$CHECK" > "$SCRATCH/check.head" 2> "$SCRATCH/check.head.err"; then
+    echo "scaffold-launch: HEAD's copy of the check ($CHECK) could not be read ($(oneline "$(cat "$SCRATCH/check.head.err")")); nothing probed" >&2
+    exit 65
+  fi
+  if ! cmp -s -- "$f" "$SCRATCH/check.head"; then CHECK_DIFFERS="the check's file differs from HEAD's"; return 1; fi
+  return 0
+}
+# check_at_unclean: whether the check runs at a tree that is not clean. A
+# closeout does not run it there, as before 1.21.0: it exists to finish a
+# session the bound cut, and a project's check must not stand between
+# that session and its commits.
+check_at_unclean() {
+  if $CLOSEOUT; then CHECK_DIFFERS="a closeout does not run it there"; return 1; fi
+  check_is_heads
+}
 run_opening() {
   local out err line t0 us b before after tokens=()
   OPEN_START="$(date +%s)"
@@ -867,14 +1011,22 @@ run_opening() {
   fi
 
   # 5. the project's check, before the letters step, so the tree it sees is
-  # the one the tree check read
+  # the one the tree check read. At a tree that is not clean it runs when
+  # its own file equals HEAD's (section 15; item 164): that file alone is
+  # vouched for, not what it reads, and the opening says so.
+  CHECK_NOTE=""
   if [ -z "$CHECK" ]; then
     say "== check: none declared"
-  elif ! $TREE_CLEAN; then
-    say "== check: not run (tree not clean)"
-    CHECK_RECORD="not run (tree not clean)"
+  elif ! $TREE_CLEAN && ! check_at_unclean; then
+    say "== check: not run (tree not clean; $CHECK_DIFFERS)"
+    CHECK_RECORD="not run (tree not clean; $CHECK_DIFFERS)"
   else
-    say "== check"
+    if $TREE_CLEAN; then
+      say "== check"
+    else
+      say "== check (the tree is not clean: only the check's own file, equal to HEAD's, is vouched for; what it reads is not)"
+      CHECK_NOTE=" (tree not clean; only the check's own file is vouched for)"
+    fi
     t0="$(now_us)"
     run_step "check" "$SCRATCH/check.out" "$SCRATCH/check.err" \
       timeout -k 5 "$CHECK_BOUND" "$TOP/$CHECK"
@@ -886,7 +1038,7 @@ run_opening() {
       line="$line -- TIMED OUT at its $CHECK_BOUND s bound"
     fi
     say "$line"
-    CHECK_RECORD="$CHECK_RC $CHECK_SECS"
+    CHECK_RECORD="$CHECK_RC $CHECK_SECS$CHECK_NOTE"
   fi
 
   # ---- 4.3: the verdict, rules 1 to 6 ----
@@ -992,6 +1144,281 @@ run_opening() {
   fi
   if [ -n "$READER" ]; then VERDICT="open: reader exit $READER_RC"; else VERDICT="open: no reader"; fi
   VERDICT_EXIT=0
+}
+
+# ---- the managed directory against its manifest (section 15; item 232) ----
+# The manifest is one text file, root-owned, outside the directory it
+# describes. Blank lines and lines that begin with # are skipped. Every
+# other line is fields separated by single TAB characters:
+#   source <TAB> <repo> <TAB> <commit, 40 hex>                       (once)
+#   dir    <TAB> <mode> <TAB> <uid> <TAB> <gid> <TAB> <path>
+#   file   <TAB> <sha256> <TAB> <mode> <TAB> <uid> <TAB> <gid> <TAB> <path>
+# <mode> is three or four octal digits, <uid> and <gid> are numbers, and
+# <path> is relative to the managed directory, which is itself `dir` with
+# the path `.`. Every entry found there must be listed and equal, and every
+# entry listed must be there; a symbolic link, or anything that is neither
+# a file nor a directory, is a difference whatever the manifest says.
+MANAGED_RECORD="none"
+MANAGED_BLOCKS=0
+MANAGED_SOURCE="-"
+FIELDS=()
+split_tab() {  # <line>: FIELDS, split at every TAB, empty fields kept
+  local s="$1"
+  FIELDS=()
+  while :; do
+    case "$s" in
+      *"$TAB"*) FIELDS+=("${s%%"$TAB"*}"); s="${s#*"$TAB"}" ;;
+      *) FIELDS+=("$s"); break ;;
+    esac
+  done
+}
+man_block() { MANAGED_BLOCKS=$((MANAGED_BLOCKS + 1)); say "BLOCKS   $1"; }
+# What could not be read is counted apart from what differs: it blocks as a
+# difference does (what cannot be verified does not pass), and is never
+# said to differ.
+MANAGED_UNREAD=0
+man_unread() { MANAGED_UNREAD=$((MANAGED_UNREAD + 1)); MANAGED_BLOCKS=$((MANAGED_BLOCKS + 1)); say "UNREAD   $1"; }
+MODE_RE='^[0-7]{3,4}$'        # a mode as the manifest writes it
+STAT_MODE_RE='^[0-7]{1,4}$'   # a mode as stat prints it (0 for no bits)
+ID_RE='^(0|[1-9][0-9]{0,9})$'
+SHA_RE='^[0-9a-f]{64}$'
+# man_path_ok <path> <kind>: relative, no empty, `.` or `..` component, no
+# control character; `.` alone is the directory itself and is a dir.
+man_path_ok() {
+  local p="$1"
+  [ -n "$p" ] && [ "$(oneline "$p")" = "$p" ] || return 1
+  if [ "$p" = "." ]; then [ "$2" = dir ]; return; fi
+  case "/$p/" in *//*|*/../*|*/./*) return 1 ;; esac
+  return 0
+}
+# owner_mode_ok <path> <what it is called>: owned by MANIFEST_UID and not
+# writable by its group or by others.
+owner_mode_ok() {
+  local st u a
+  if ! st="$(stat -c '%u %a' -- "$1" 2> /dev/null)"; then man_unread "$2 could not be read (stat)"; return 1; fi
+  u="${st% *}"; a="${st#* }"
+  if [ "$u" != "$MANIFEST_UID" ]; then man_block "$2 is owned by uid $u, not $MANIFEST_UID"; return 1; fi
+  if ! [[ "$a" =~ $STAT_MODE_RE ]] || [ $(( 8#$a & 8#22 )) -ne 0 ]; then man_block "$2 has mode $a: its group or others can write it"; return 1; fi
+  return 0
+}
+read_managed() {
+  local dir="$MANAGED_DIR" man="$MANIFEST" dir_there=false man_there=false
+  local line ln=0 kind rel path shown t st a u g sha size count name k ver head_sha
+  local n_src=0 n_files=0 n_dirs=0 n_findings=0 n_unread=0 before whole=true
+  local -A m_kind=() m_sha=() m_mode=() m_owner=() seen=()
+  local -a order=()
+  if [ -e "$dir" ] || [ -L "$dir" ]; then dir_there=true; fi
+  if [ -e "$man" ] || [ -L "$man" ]; then man_there=true; fi
+  if ! $dir_there && ! $man_there; then
+    say "== managed: none (no directory at $dir, no manifest at $man)"
+    MANAGED_RECORD="none"
+    return 0
+  fi
+  say "== managed"
+  MANAGED_RECORD="blocked"
+  # 1. both are there, and the manifest is one an agent could not have written
+  if ! $man_there; then man_block "$dir is there and no manifest is at $man"; return 0; fi
+  if ! $dir_there; then man_block "a manifest is at $man and no directory is at $dir"; return 0; fi
+  if [ -L "$man" ] || [ ! -f "$man" ]; then man_block "the manifest at $man is not a regular file"; return 0; fi
+  if [ ! -r "$man" ]; then man_unread "the manifest at $man could not be read"; return 0; fi
+  if [ -L "${man%/*}" ]; then man_block "the manifest's directory, ${man%/*}, is a symbolic link"; return 0; fi
+  before="$MANAGED_BLOCKS"
+  owner_mode_ok "$man" "the manifest at $man"
+  owner_mode_ok "${man%/*}" "the manifest's directory, ${man%/*},"
+  [ "$MANAGED_BLOCKS" -eq "$before" ] || return 0
+  if [ -L "$dir" ] || [ ! -d "$dir" ]; then man_block "$dir is not a directory"; return 0; fi
+  if ! size="$(wc -c < "$man")"; then man_unread "the manifest at $man could not be read"; return 0; fi
+  count="$(tr -d '\000\r' < "$man" | wc -c)"
+  if [ "$((count))" -ne "$((size))" ]; then man_block "the manifest holds a NUL byte or a carriage return"; return 0; fi
+  # 2. the manifest's lines
+  while IFS= read -r line || [ -n "$line" ]; do
+    ln=$((ln + 1))                           # the manifest's line number
+    [ -n "$line" ] || continue               # a blank line of the manifest
+    case "$line" in '#'*) continue ;; esac   # a comment in the manifest
+    split_tab "$line"
+    kind="${FIELDS[0]}"
+    case "$kind" in
+      source)
+        if [ "${#FIELDS[@]}" -ne 3 ] || ! [[ "${FIELDS[1]}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || ! [[ "${FIELDS[2]}" =~ ^[0-9a-f]{40}$ ]]; then
+          man_block "the manifest's line $ln is not 'source', a repo's name and a 40-character commit"; continue
+        fi
+        n_src=$((n_src + 1)); MANAGED_SOURCE="${FIELDS[1]} ${FIELDS[2]}" ;;
+      dir)
+        if [ "${#FIELDS[@]}" -ne 5 ] || ! [[ "${FIELDS[1]}" =~ $MODE_RE ]] || ! [[ "${FIELDS[2]}" =~ $ID_RE ]] \
+           || ! [[ "${FIELDS[3]}" =~ $ID_RE ]] || ! man_path_ok "${FIELDS[4]}" dir; then
+          man_block "the manifest's line $ln is not 'dir', a mode, a uid, a gid and a relative path"; continue
+        fi
+        rel="${FIELDS[4]}"
+        if [ -n "${m_kind[$rel]+x}" ]; then man_block "the manifest's line $ln lists the directory $rel a second time"; continue; fi
+        m_kind[$rel]=dir; m_mode[$rel]="${FIELDS[1]}"; m_owner[$rel]="${FIELDS[2]}:${FIELDS[3]}"; order+=("$rel")
+        n_dirs=$((n_dirs + 1)) ;;
+      file)
+        if [ "${#FIELDS[@]}" -ne 6 ] || ! [[ "${FIELDS[1]}" =~ $SHA_RE ]] || ! [[ "${FIELDS[2]}" =~ $MODE_RE ]] \
+           || ! [[ "${FIELDS[3]}" =~ $ID_RE ]] || ! [[ "${FIELDS[4]}" =~ $ID_RE ]] || ! man_path_ok "${FIELDS[5]}" file; then
+          man_block "the manifest's line $ln is not 'file', a sha256, a mode, a uid, a gid and a relative path"; continue
+        fi
+        rel="${FIELDS[5]}"
+        if [ -n "${m_kind[$rel]+x}" ]; then man_block "the manifest's line $ln lists $rel a second time"; continue; fi
+        m_kind[$rel]=file; m_sha[$rel]="${FIELDS[1]}"; m_mode[$rel]="${FIELDS[2]}"; m_owner[$rel]="${FIELDS[3]}:${FIELDS[4]}"; order+=("$rel")
+        n_files=$((n_files + 1)) ;;
+      *) man_block "the manifest's line $ln begins with none of source, dir and file" ;;
+    esac
+  done < "$man"
+  [ "$n_src" -eq 1 ] || man_block "the manifest holds $n_src source lines, not one"
+  [ "${m_kind[.]:-}" = dir ] || man_block "the manifest does not list the directory itself (dir, with the path .)"
+  [ "$MANAGED_BLOCKS" -eq 0 ] || return 0
+  # 3. what is there, entry by entry
+  if ! find "$dir" -print0 > "$SCRATCH/managed.find" 2> "$SCRATCH/managed.err"; then
+    man_unread "$dir could not be read whole (find: $(oneline "$(cat "$SCRATCH/managed.err")"))"
+    whole=false
+  fi
+  while IFS= read -r -d '' path; do
+    if [ "$path" = "$dir" ]; then rel="."; else rel="${path#"$dir"/}"; fi
+    shown="$(oneline "$rel")"
+    if [ -L "$path" ]; then man_block "$shown is a symbolic link"; continue; fi
+    if [ -d "$path" ]; then t=dir
+    elif [ -f "$path" ]; then t=file
+    else man_block "$shown is neither a file nor a directory"; continue; fi
+    if [ -z "${m_kind[$rel]+x}" ]; then man_block "$shown is there and the manifest does not list it"; continue; fi
+    seen[$rel]=1
+    if [ "${m_kind[$rel]}" != "$t" ]; then man_block "$shown is a $t; the manifest lists a ${m_kind[$rel]}"; continue; fi
+    if ! st="$(stat -c '%a %u %g' -- "$path" 2> /dev/null)"; then man_unread "$shown could not be read (stat)"; continue; fi
+    read -r a u g <<< "$st"
+    if ! [[ "$a" =~ $STAT_MODE_RE ]] || [ $(( 8#$a )) -ne $(( 8#${m_mode[$rel]} )) ]; then
+      man_block "$shown has mode $a; the manifest lists ${m_mode[$rel]}"
+    fi
+    [ "$u:$g" = "${m_owner[$rel]}" ] || man_block "$shown is owned by $u:$g; the manifest lists ${m_owner[$rel]}"
+    if [ "$t" = file ]; then
+      if ! sha="$(sha_of_file "$path" 2> /dev/null)" || ! [[ "$sha" =~ $SHA_RE ]]; then
+        man_unread "$shown could not be read, so its sha256 is not known"; continue
+      fi
+      [ "$sha" = "${m_sha[$rel]}" ] || man_block "$shown has sha256 $sha; the manifest lists ${m_sha[$rel]}"
+    fi
+  done < "$SCRATCH/managed.find"
+  # A listed entry that was not met is "not there" only when the whole
+  # directory was read: under a part find could not enter, nothing is known.
+  if $whole; then
+    for rel in "${order[@]}"; do
+      [ -n "${seen[$rel]+x}" ] || man_block "$(oneline "$rel") is listed in the manifest and is not there"
+    done
+  fi
+  [ "$MANAGED_BLOCKS" -eq 0 ] || return 0
+  # 4. the managed copies of the two synced hooks against this repo's own
+  # at HEAD: a finding that names both, never a block. Six repositories do
+  # not sync in one moment.
+  ver="-"
+  if git cat-file blob "HEAD:VERSION" > "$SCRATCH/managed.blob" 2> /dev/null; then
+    IFS= read -r ver < "$SCRATCH/managed.blob" || true
+    ver="$(oneline "${ver:--}")"
+  fi
+  for name in session-start prompt-gate; do
+    k=0
+    for rel in "${order[@]}"; do
+      [ "${m_kind[$rel]}" = file ] && [ "${rel##*/}" = "$name" ] || continue
+      k=$((k + 1))
+      if ! git cat-file blob "HEAD:.claude/hooks/$name" > "$SCRATCH/managed.blob" 2> /dev/null \
+         || ! head_sha="$(sha_of_file "$SCRATCH/managed.blob")" || ! [[ "$head_sha" =~ $SHA_RE ]]; then
+        say "NOT COMPARED  the managed $rel: this repo's .claude/hooks/$name could not be read at HEAD"
+        n_unread=$((n_unread + 1)); continue
+      fi
+      if [ "$head_sha" = "${m_sha[$rel]}" ]; then
+        say "ok       the managed $rel equals this repo's .claude/hooks/$name at HEAD"
+      else
+        say "FINDING  the managed $rel (sha256 ${m_sha[$rel]}, from $MANAGED_SOURCE) differs from this repo's .claude/hooks/$name at HEAD (sha256 $head_sha, VERSION $ver)"
+        n_findings=$((n_findings + 1))
+      fi
+    done
+    [ "$k" -gt 0 ] || say "note     the manifest lists no file named $name"
+  done
+  MANAGED_RECORD="$n_files files and $n_dirs directories equal the manifest (source $MANAGED_SOURCE); $n_findings finding(s), $n_unread not compared"
+  say "managed: $MANAGED_RECORD"
+}
+# managed_gate: after read_managed; a difference stops here, exit 76.
+managed_gate() {
+  [ "$MANAGED_BLOCKS" -gt 0 ] || return 0
+  say "== gate: blocked: the managed directory against its manifest: $((MANAGED_BLOCKS - MANAGED_UNREAD)) difference(s) and $MANAGED_UNREAD part(s) that could not be read, each on a BLOCKS or an UNREAD line above -- nothing is launched until the install that wrote the manifest corrects it"
+  exit 76
+}
+
+# ---- one command under a launch record (section 15; item 231) --------------
+# start_of <pid>: the process's start time, field 22 of its stat file, read
+# after the last `)` of the command's name; nothing when it cannot be read.
+start_of() {
+  local s f
+  [ -r "/proc/$1/stat" ] || return 1
+  IFS= read -r s < "/proc/$1/stat" 2> /dev/null || return 1
+  s="${s##*) }"
+  read -r -a f <<< "$s"
+  [[ "${f[19]:-}" =~ $DIGITS_RE ]] || return 1
+  printf '%s' "${f[19]}"
+}
+# A wrap record whose launcher is gone is removed at every start that
+# reaches the run, a wrap's or a launch's, in every repo's directory: the
+# gate reads them all. Its command, if it still runs, has lost its pass.
+# One whose launcher lives (the same pid with the same start time) is left
+# alone. A launcher killed outright (KILL) cannot remove its own record:
+# until the next start the record stands, for its bound-seconds at most.
+clear_wrap_records() {
+  local f l wrapped pid start now
+  shopt -s nullglob
+  for f in "$STATE"/*/*.record; do
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    wrapped=false; pid=""; start=""
+    while IFS= read -r l || [ -n "$l" ]; do
+      case "$l" in
+        "wrapped-for: "*) wrapped=true ;;
+        "wrapper: "*) read -r pid start <<< "${l#wrapper: }" ;;
+      esac
+    done < "$f"
+    $wrapped || continue
+    if [[ "$pid" =~ $DIGITS_RE ]] && now="$(start_of "$pid")" && [ "$now" = "$start" ]; then continue; fi
+    rm -f -- "$f"
+  done
+  shopt -u nullglob
+}
+run_wrap() {
+  local id start rc exe
+  read_managed
+  managed_gate  # on a difference the command is not run
+  # The command's first word is a file on PATH or a path to one: a shell
+  # builtin, or a function of this script, is not a command to wrap.
+  if ! exe="$(type -P -- "${PASS[0]}")" || [ -z "$exe" ]; then
+    echo "scaffold-launch: --wrap: '$(oneline "${PASS[0]}")' is not an executable file on PATH or at that path; no record written, nothing run" >&2
+    exit 127
+  fi
+  id="$(new_uuid)" || exit 70
+  if ! start="$(start_of "$$")"; then
+    echo "scaffold-launch: this process's start time could not be read; no record written, the command not run" >&2
+    exit 70
+  fi
+  if ! mkdir -p "$STATE/$REPO"; then
+    echo "scaffold-launch: could not make the record directory $STATE/$REPO; the command not run" >&2
+    exit 73
+  fi
+  WRAP_REC="$STATE/$REPO/$id.record"
+  # bound-seconds: the gate holds this record to it (its rule 7a), so a
+  # record that outlives its launcher is good for that long and no longer.
+  if ! printf 'repo: %s\nwrapped-for: %s\nopening: open: a wrapped command (%s)\nopening-epoch: %s\nbound-seconds: %s\nwrapper: %s %s\nmanaged: %s\ncommand: %s\n' \
+       "$(oneline "$REPO")" "$WRAP" "$WRAP" "$(date +%s)" "$WRAP_BOUND" "$$" "$start" "$MANAGED_RECORD" "$(oneline "$exe")" > "$WRAP_REC" \
+     || ! chmod 644 "$WRAP_REC"; then
+    echo "scaffold-launch: could not write the record $WRAP_REC; the command not run" >&2
+    exit 73
+  fi
+  echo "wrap:     $WRAP, session $id, good for $WRAP_BOUND s"
+  echo "record:   $WRAP_REC (removed when the command returns)"
+  # As at a launch: a handler, not an ignore, so the command keeps its
+  # signals and the record is removed after it ends.
+  trap : INT TERM HUP
+  "$exe" --session-id "$id" "${PASS[@]:1}" 1>&3 3>&-
+  rc=$?
+  if ! rm -f -- "$WRAP_REC"; then
+    echo "scaffold-launch: could not remove the record $WRAP_REC; a session under that id would still pass the gate -- remove it (the command exited $rc)" >&2
+    WRAP_REC=""
+    exit 73
+  fi
+  WRAP_REC=""
+  echo "wrap:     the command exited $rc; its record is removed"
+  exit "$rc"
 }
 
 # ---- probes, each under a probe record (4.4) ------------------------------
@@ -1174,6 +1601,7 @@ write_record_and_pointer() {
   text+="started: $(now_stamp)"$'\n'
   text+="claude: $CLAUDE_VERSION"$'\n'
   text+="tree: $TREE_RECORD"$'\n'
+  text+="managed: $(oneline "$MANAGED_RECORD")"$'\n'
   text+="opening: $(oneline "$VERDICT")"$'\n'
   text+="opening-ran: $(stamp_of "$OPEN_START") $(stamp_of "$OPEN_END")"$'\n'
   text+="opening-epoch: $OPEN_START"$'\n'
@@ -1487,12 +1915,16 @@ after_session() {
 }
 
 # ---- the run --------------------------------------------------------------
+clear_wrap_records   # first, whatever stops the run after it: a dead launcher's wrap record is a pass (15.3)
+if [ -n "$WRAP" ]; then run_wrap; fi  # one command under a record; it exits there
 check_tree  # before any probe and before the opening
 if $CLOSEOUT; then read_closeout; fi  # before the opening too: a refusal spends nothing
 clear_probe_records  # at the start: a killed launcher's probe record is an open record (4.4)
 if ! $PROBE_ONLY; then
   read_registration   # 4.1 step 2
   read_declaration    # 4.1 step 3
+  read_managed        # the managed directory against its manifest (section 15)
+  managed_gate        # a difference stops here, before the opening
   run_opening         # 4.1 step 4
   OPEN_END="$(date +%s)"
   STEP=""

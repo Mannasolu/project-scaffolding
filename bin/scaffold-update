@@ -15,7 +15,9 @@
 #
 # Usage:  bin/scaffold-update            # show what changed, then ask
 #         bin/scaffold-update --check    # report only, change nothing
+#         bin/scaffold-update --help     # print the usage, change nothing
 #         SCAFFOLD_UPSTREAM=owner/repo bin/scaffold-update
+# Any other argument is a usage error, exit 64, before anything is fetched.
 #
 # Exit codes for --check: 0 up to date, 1 behind (any file to add, change, or
 # delete), 2 could not determine -- upstream unreachable, or any single file
@@ -32,6 +34,30 @@
 # pass that exec'd it already saw the bump (docs/specs/scaffold-update.md,
 # A9). Other errors keep their exit codes.
 set -euo pipefail
+
+# The arguments, before anything is fetched: --help prints the usage and
+# changes nothing; an argument this script does not know is a usage error
+# (exit 64). Until v1.21.0 every argument but --check, --help among them,
+# fell through to a full update (backlog item 238).
+usage() {
+  cat <<'USAGE'
+Usage: bin/scaffold-update            show what changed upstream, then ask before applying
+       bin/scaffold-update --check    report only, change nothing (exit 0 up to
+                                      date, 1 behind, 2 could not determine, 3 a
+                                      synced file differs at an equal VERSION)
+       bin/scaffold-update --help     print this and exit 0 (-h is the same)
+       SCAFFOLD_UPSTREAM=owner/repo bin/scaffold-update
+Run from the project root.
+USAGE
+}
+case "${1:-}" in
+  --help|-h) usage; exit 0 ;;
+esac
+if [ $# -gt 1 ] || { [ $# -eq 1 ] && [ "$1" != "--check" ]; }; then
+  echo "scaffold-update: unknown argument(s): $*. Nothing fetched, nothing changed." >&2
+  usage >&2
+  exit 64
+fi
 
 # The arguments as given, kept for the self-update re-exec at the end.
 ORIG_ARGS=("$@")

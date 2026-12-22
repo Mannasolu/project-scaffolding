@@ -6,6 +6,64 @@ Versions are stamped in `VERSION`. Downstream projects check with
 Each entry names the rule **and the cost that produced it**. A rule without its
 cost gets deleted later by someone who doesn't know why it's there.
 
+## 1.21.0
+
+**Upgrade note:** `bin/scaffold-update`, commit, then launch. No
+re-paste: no instruction file changed. Synced files changed:
+`bin/scaffold-launch`, `bin/scaffold-update`,
+`.claude/hooks/session-start`. On a machine with no managed settings
+directory (every machine today) a launch gains one line, `== managed:
+none`, and its record a `managed:` line. **A project whose
+`.claude/opening.conf` declares a check and whose launches carry
+`--allow-dirty`:** that check now runs at every launch where its own
+file equals `HEAD`'s, and its `check-blocks` exits block.
+
+**Three changes to the launcher for a machine whose gate is in Claude
+Code's managed settings** (backlog items 164, 232 and 231;
+`docs/specs/opening-before-the-session.md`, section 15):
+
+- **A declared check runs at a tree that is not clean** when the
+  check's own file is a regular, executable file whose bytes equal
+  `HEAD`'s. Its listed exits block as at a clean tree. The opening and
+  the record say that only that file is vouched for. An edited check is
+  still not run, and the opening says which it was.
+- **The managed directory is read against a manifest** at every launch
+  and every wrapped command, before the opening: each file's sha256,
+  mode and owner, each directory's mode and owner, and nothing unlisted.
+  A difference is exit 76. A managed `session-start` or `prompt-gate`
+  that differs from the repository's own at `HEAD` is a finding that
+  names both, and does not block.
+- **`bin/scaffold-launch --wrap <caller> -- <command>`** runs one
+  command that starts a session of its own under a launch record: no
+  opening and no probe; `--session-id <id>` after the command's first
+  word, which must be an executable file; the record good for an hour,
+  or `--wrap-bound`'s seconds, and removed when the command returns;
+  the command's standard output untouched and its exit kept.
+  `session-start` names such a session for what it is. It is for a
+  caller's command, not for a working session. **Left open:** a
+  launcher killed outright (a caller's `timeout -k` on a command that
+  ignores TERM) leaves its record standing, for its bound at most or
+  until the next launcher start, while the command runs on.
+
+*Cost: a downstream project's amendment for its managed gate was
+reviewed twice and could not be put for agreement: under the gate every
+cold review, the agent adapter and the policy suite's real-agent runs
+would have been refused; a blocking check could not run in a repository
+whose tree is never clean; and nothing read whether the root-owned
+copies were the ones installed.*
+
+**`bin/scaffold-update --help` prints the usage and changes nothing;
+an unknown argument is exit 64 before anything is fetched** (backlog
+item 238). Until now every argument but `--check` ran a full update.
+*Cost: a session ran `--help` to read the usage and the tool attempted
+a real update; only its sandbox's network refusal stopped it.*
+
+**The spec's managed hook registration is given in exec form**
+(`/usr/bin/env` with `args`; backlog item 233). In the shell form given
+before, the session's `PATH` chose which `env` ran. *Cost: none yet;
+found by a downstream read of the hooks page before the form was
+installed.*
+
 ## 1.20.0
 
 **Upgrade note:** `bin/scaffold-update`, commit, then launch. **Re-paste
