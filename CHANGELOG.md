@@ -6,6 +6,73 @@ Versions are stamped in `VERSION`. Downstream projects check with
 Each entry names the rule **and the cost that produced it**. A rule without its
 cost gets deleted later by someone who doesn't know why it's there.
 
+## 1.22.0
+
+**Upgrade note:** `bin/scaffold-update`, commit, then launch. No
+re-paste: no instruction file changed. Synced file changed:
+`bin/scaffold-agent`, and nothing else. On a machine with no gate in
+its managed settings (every machine today) no call goes through the
+launcher, **but three things change for every caller:** a `claude`
+that times out, is not logged in, or prints anything but an answer or
+an HTTP error now stops the walk with exit 76 instead of falling to the
+next entry; `claude`'s run asks for JSON, not text; and `jq` is
+required when the order names `claude`. **Until every copy of
+`bin/scaffold-agent` on a machine is at this release, install neither
+`codex` nor `gemini` there.** The adapter's exit 76 and its `--wrap`
+are new.
+
+**A `claude` entry that a gate on the machine refused stops the
+adapter's walk, exit 76; from a terminal the adapter then asks again
+through `bin/scaffold-launch --wrap`** (backlog item 240;
+`docs/specs/automation.md`, 4.1 item 5a).
+
+- A probe that comes back with no error, no API status and no model's
+  usage was stopped on the machine before any model was asked. It is
+  printed `REFUSED`, not `UNAVAILABLE`, and no later entry in the order
+  is tried, `claude` or not.
+- Outside a session, with the launcher beside it, the adapter repeats a
+  refused probe (never an unread one) as `scaffold-launch --wrap scaffold-agent -- claude
+  ...` and makes every later `claude` call of that run the same way,
+  each under a record of its own, good for the call's bound and 30
+  seconds. A wrapped call's prompt is on standard input. Refused again,
+  or stopped by the launcher itself, the entry is `REFUSED`. Inside a
+  session the launcher does not run, and the message says to run the
+  adapter from the operator's terminal. `--wrap` goes through the
+  launcher from the first probe.
+- **A `claude` entry is unavailable on positive evidence only:** no
+  executable, or an API error with its HTTP status (a 429, a 401). Any
+  other answer that is not an answer, no answer within the bound
+  included, is `UNREAD`, and the walk stops there too, exit 76: a gate
+  that stalls looks the same as a slow model. A launcher that did not
+  start the command refused it, whatever its exit.
+- **The run is held as the probe is.** `claude`'s output is always JSON
+  now, with or without `--transcript`. A result with no error and no
+  model's usage, or a launcher that did not start the command, is
+  `REFUSED at the run`, exit 76, and nothing it printed is given as the
+  answer. A launcher that started the run and did not end with its exit
+  is a failed run, exit 70, and the message says files may have
+  changed.
+- **`jq` is required when the order names `claude`,** exit 69 before
+  any call.
+
+*Cost: under a managed gate the adapter's `claude` probe read as a
+provider that was away, and in read mode the prompt would have gone to
+the first of `codex` and `gemini` installed and answering: a vendor
+nobody chose, with whatever the prompt carried. A downstream cold review
+found it by reading the walk; our own release notice had said the
+adapter "is refused". Neither tool was installed, so nothing left the
+machine. The release's first cold review then found four more ways out
+in the first fix: a stalled launcher read as a timeout; four answer
+shapes nobody had read; a refused run's text printed as the answer;
+and no `jq`. Its second found a fifth: a gate that stalls past the
+probe's bound read as a provider that is away.*
+
+**For a caller of `--wrap` that passes its prompt as an argument:** the
+launcher reads that argument like any other word, and refuses one that
+begins with a dash and a letter or is a session's word (exit 64). Give
+the prompt on standard input. The launcher is unchanged; the spec's
+15.6 says so from this release.
+
 ## 1.21.0
 
 **Upgrade note:** `bin/scaffold-update`, commit, then launch. No

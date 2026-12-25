@@ -5,7 +5,7 @@
 #
 # Usage: bin/scaffold-agent [--providers <p1,p2,...>] [--mode read|write]
 #                           [--timeout <seconds>] [--probe-timeout <seconds>]
-#                           [--probe-only] [--transcript <file>]
+#                           [--probe-only] [--transcript <file>] [--wrap]
 #                           --prompt-file <file>
 #
 #   --providers     the order to try; each entry is <name> or <name>:<model>.
@@ -28,13 +28,71 @@
 #                    TRANSCRIPT are the session's own tools read back: a
 #                    tool beyond the mode's own, or any MCP server, is
 #                    exit 70. It is read after the run; it does not prevent.
+#   --wrap           start every claude call through the launcher's --wrap
+#                    form from the first probe on, without waiting for a
+#                    gate to refuse the plain call (see "Under a gate").
+#                    Refused inside a session, exit 64.
 #
 # How it chooses. It walks the order and probes each entry with a one-word
 # prompt and no tools. An entry is UNAVAILABLE when its executable is absent
 # or its probe does not answer; the reason is printed and the next entry is
-# tried. The first entry that answers runs the prompt. ONCE AN ENTRY HAS
+# tried. A claude entry is UNAVAILABLE ON POSITIVE EVIDENCE ONLY: no
+# executable, or one JSON object with is_error true and an HTTP error's
+# api_error_status, 400 to 599 (the real captures are 429s; the 401 and
+# 529 fixtures are derived from one). Any other answer that is not an
+# answer, NO ANSWER WITHIN THE BOUND INCLUDED (a gate that stalls looks the
+# same), is REFUSED or UNREAD, and the walk stops (see "Under a gate").
+# The cost: a claude that hangs or is broken no longer falls back to the
+# next vendor; the work waits. The first entry that answers runs the prompt. ONCE AN ENTRY HAS
 # STARTED THE PROMPT ITS FAILURE IS THE RUN'S FAILURE: the work is not handed
 # to the next entry, because a write-mode run may already have changed files.
+#
+# Under a gate (the upstream spec opening-before-the-session.md, 15.3).
+# Where the machine's managed settings register the session gate, a claude
+# session the launcher did not open is refused, whatever its flags. A
+# REFUSAL IS NOT A PROVIDER THAT IS AWAY. A claude probe that comes back
+# with no error and no model's usage was stopped on this machine before any
+# model was asked; if the walk went on, the prompt would go to the next
+# provider installed, one nobody chose. So:
+#   - outside a session (CLAUDECODE is not set), with bin/scaffold-launch
+#     beside this script, a REFUSED probe (never an UNREAD one) is made
+#     again through
+#       scaffold-launch --wrap scaffold-agent --wrap-bound <s> -- claude ...
+#     and from then on every claude call of this run goes that way: the
+#     launcher writes a record the gate passes, gives the command its
+#     session id, and removes the record when the command returns. The
+#     record is good for the call's own bound and 30 s (8 hours at most);
+#   - if that is refused too, or the launcher does not start the command
+#     (whatever its exit, a bound that ended a stalled launcher included),
+#     or this script runs inside a session (where the launcher refuses to
+#     run), the entry is REFUSED and THE WALK STOPS, exit 76. No later
+#     entry is tried, claude or not. "Inside a session" is read from
+#     CLAUDECODE alone, an environment variable a process can unset: it
+#     is the launcher's courtesy, not a boundary. An answer of no known
+#     shape (not one JSON object; is_error true or missing with no HTTP
+#     error status; an answer's fields with a non-zero exit; no answer
+#     within the bound; a launcher that started the command and did not
+#     end with its exit) is UNREAD, exit 76 as well: a refusal by a
+#     managed registration has not been read, and its shape is not
+#     assumed.
+#   - the run is held the same way: its output is always JSON, and a result
+#     with no error, no API status and no model's usage, or a launcher that
+#     did not start it, is REFUSED at the run, exit 76; nothing it printed
+#     is given as the answer. A launcher that started the run and did not
+#     end with its exit is a FAILED run, exit 70: the command ran, and in
+#     write mode may have changed files.
+#   - a wrapped call's bound is cut to 28770 s, so that its record (good
+#     for the bound and 30 s, 28800 s at most) outlives it.
+# A wrapped call gets its prompt on standard input, not as an argument: the
+# launcher refuses a command that carries a word shaped like a session's
+# name or a cluster of short options, wherever the word stands, and a prompt
+# may begin with either. The plain call is as it was. Read on 2.1.330 in the
+# upstream's session 069: a gate's refusal in the probe's form and in a
+# run's stream (tests/fixtures/launch/probe-gate-refused.json and
+# stream-gate-refused.jsonl there), and that claude takes --session-id
+# first and the prompt from standard input. NOT READ:
+# a wrapped call that a model answered, and any of it under a managed
+# registration; no machine carries one yet.
 #
 # Providers. Each is a pair of functions, probe_<name> and run_<name>:
 #   claude   flags read from `claude --help` on 2.1.330. It runs with
@@ -104,25 +162,35 @@
 #   SCAFFOLD_CLAUDE, SCAFFOLD_CODEX, SCAFFOLD_GEMINI
 #                              each provider's executable (the suites name
 #                              stubs here)
+#   SCAFFOLD_LAUNCH            the launcher (default: scaffold-launch in this
+#                              script's own directory)
+#   CLAUDECODE                 set by Claude Code in a session's shells; read
+#                              to know that the launcher would refuse
 #
-# Standard output is the agent's final message and nothing else. Verdicts
-# and the chosen entry go to standard error.
+# Standard output is the agent's final message and nothing else: for claude,
+# the .result of its JSON output, printed only when the fields say a model
+# answered. Verdicts and the chosen entry go to standard error.
 #
 # Exit:
 #   0    the agent answered (or --probe-only found an available entry)
 #   64   usage; or --mode write from a directory that is not the top of a
-#        git work tree
+#        git work tree; or --wrap inside a session
 #   66   the prompt file is unreadable, empty or too large
-#   69   a tool this script needs is missing (timeout), or no scratch
-#        directory could be made
+#   69   a tool this script needs is missing (timeout; jq, when the order
+#        names claude; the launcher, under --wrap), no scratch directory
+#        could be made, or a wrapped call's prompt could not be written
 #   73   the --transcript file could not be created, or is the prompt
 #        file; nothing ran
 #   128+n  signal n (TERM, INT, HUP) ended this script; the provider was
 #        ended first
-#   70   the chosen entry failed while running the prompt, or its
-#        transcript holds no final message, or shows a tool beyond the
-#        mode's own, an MCP server, or no init object
+#   70   the chosen entry failed while running the prompt, or its output
+#        holds no final message, or its transcript shows a tool beyond
+#        the mode's own, an MCP server, or no init object
 #   75   every entry is UNAVAILABLE: the work waits
+#   76   this machine REFUSED a claude entry, or its answer was UNREAD: the
+#        walk stopped there and no other entry was tried, and nothing ran;
+#        or the chosen claude entry's run was REFUSED, and nothing it
+#        printed is given as an answer
 #   124  the chosen entry ran past its bound
 set -u
 
@@ -138,8 +206,16 @@ TRANSCRIPT=""
 PROTECTED=(.claude .githooks .github .git)
 PROBE_PROMPT='Reply with the single word ok.'
 MAX_PROMPT=100000
+# Under a gate: the launcher, the name its record carries, and the most a
+# record may be good for (the launcher's own limit on --wrap-bound).
+HERE_BIN="$(cd "$(dirname "$0")" 2> /dev/null && pwd -P)" || HERE_BIN=""
+LAUNCH="${SCAFFOLD_LAUNCH:-$HERE_BIN/scaffold-launch}"
+WRAP_CALLER=scaffold-agent
+WRAP_MAX=28800
+WRAP_FORCED=false
+WRAPPED=false    # true once claude calls go through the launcher
 
-usage_error() { echo "scaffold-agent: $1" >&2; echo "Usage: bin/scaffold-agent [--providers <p1,p2,...>] [--mode read|write] [--timeout <s>] [--probe-timeout <s>] [--probe-only] [--transcript <file>] --prompt-file <file>" >&2; exit 64; }
+usage_error() { echo "scaffold-agent: $1" >&2; echo "Usage: bin/scaffold-agent [--providers <p1,p2,...>] [--mode read|write] [--timeout <s>] [--probe-timeout <s>] [--probe-only] [--transcript <file>] [--wrap] --prompt-file <file>" >&2; exit 64; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -148,6 +224,7 @@ while [ $# -gt 0 ]; do
     --timeout) [ $# -ge 2 ] || usage_error "--timeout needs a value"; TIMEOUT="$2"; shift 2 ;;
     --probe-timeout) [ $# -ge 2 ] || usage_error "--probe-timeout needs a value"; PROBE_TIMEOUT="$2"; shift 2 ;;
     --probe-only) PROBE_ONLY=true; shift ;;
+    --wrap) WRAP_FORCED=true; shift ;;
     --prompt-file) [ $# -ge 2 ] || usage_error "--prompt-file needs a value"; PROMPT_FILE="$2"; shift 2 ;;
     --transcript) [ $# -ge 2 ] || usage_error "--transcript needs a value"; [ -n "$2" ] || usage_error "--transcript needs a file name"; TRANSCRIPT="$2"; shift 2 ;;
     *) usage_error "unknown argument: $1" ;;
@@ -171,6 +248,39 @@ done
 if ! command -v timeout > /dev/null 2>&1; then
   echo "scaffold-agent: timeout is not on PATH; every call is bounded by it" >&2
   exit 69
+fi
+# A claude entry's answer is read with jq. Without it the answer cannot be
+# told from a refusal, and the walk must not go past an answer it did not
+# read (the cold review of 069, finding 4).
+case ",$ORDER," in
+  *,claude,*|*,claude:*)
+    if ! command -v jq > /dev/null 2>&1; then
+      echo "scaffold-agent: jq is not on PATH; a claude entry's answer could not be read, and the walk does not go past one unread; nothing ran" >&2
+      exit 69
+    fi ;;
+esac
+# The caller's standard error, kept on 4 for a message from inside a call
+# whose standard error is a file.
+exec 4>&2
+
+# can_wrap: outside a session, with a launcher to call. WHY_NOT says which
+# is missing.
+WHY_NOT=""
+can_wrap() {
+  if [ -n "${CLAUDECODE+x}" ]; then
+    WHY_NOT="this runs inside a session, where the launcher refuses to run: run it from your own terminal"; return 1
+  fi
+  if [ ! -f "$LAUNCH" ] || [ ! -x "$LAUNCH" ]; then
+    WHY_NOT="no launcher to call at $LAUNCH"; return 1
+  fi
+  return 0
+}
+if $WRAP_FORCED; then
+  if ! can_wrap; then
+    echo "scaffold-agent: --wrap: $WHY_NOT; nothing ran" >&2
+    if [ -n "${CLAUDECODE+x}" ]; then exit 64; else exit 69; fi
+  fi
+  WRAPPED=true
 fi
 
 # Write mode runs only from the top directory of a git work tree. The allow
@@ -245,45 +355,147 @@ exe_of() {  # <provider> -> the executable's name or path
 # reaches the trap at once, which ends the provider before this script
 # exits: a killed adapter leaves no agent editing files behind it.
 CHILD=""
+LIVE_ERR=""   # a wrapped call's standard error, while it is kept in a file
 on_signal() {
   if [ -n "$CHILD" ]; then kill -TERM "$CHILD" 2> /dev/null; wait "$CHILD" 2> /dev/null; fi
-  echo "agent:    interrupted (signal $1); the provider was ended" >&2
+  # to 4, the caller's own standard error: during a wrapped call 2 is
+  # LIVE_ERR itself, which the exit trap removes with the scratch directory
+  if [ -n "$LIVE_ERR" ] && [ -s "$LIVE_ERR" ]; then cat -- "$LIVE_ERR" >&4; fi
+  echo "agent:    interrupted (signal $1); the provider was ended" >&4
   exit $((128 + $1))
 }
 trap 'on_signal 15' TERM
 trap 'on_signal 2' INT
 trap 'on_signal 1' HUP
+STDIN_FILE=/dev/null   # what a bounded command reads; a wrapped claude's prompt
 bounded() {
   local s="$1" rc; shift
-  timeout -k 10 "$s" "$@" < /dev/null &
+  timeout -k 10 "$s" "$@" < "$STDIN_FILE" 4>&- &
   CHILD=$!
   wait "$CHILD"; rc=$?
   CHILD=""
   return "$rc"
+}
+# claude_call <seconds> <prompt> <exe> <arguments...>: one claude call. Plain:
+# the prompt is the last argument, after --, so a prompt that begins with a
+# dash is never an option. Wrapped: the same arguments under the launcher's
+# record, the prompt on standard input (see "Under a gate"); the launcher
+# places --session-id after <exe>, and its own lines go to standard error.
+# After a wrapped call, CALL_STARTED says the launcher printed its line for a
+# started command, and CALL_RAN that its last line is the one it prints
+# after the command returned: without the first, claude was never asked.
+CALL_STARTED=false; CALL_RAN=false
+claude_call() {
+  local s="$1" prompt="$2" exe="$3" wb rc; shift 3
+  CALL_STARTED=false; CALL_RAN=false
+  if ! $WRAPPED; then
+    bounded "$s" "$exe" "$@" -- "$prompt"
+    return
+  fi
+  # The record must outlive the call: a bound above the launcher's most,
+  # less 30 s, is cut to it, and said
+  if [ "$s" -gt $((WRAP_MAX - 30)) ]; then
+    echo "agent:    the bound ${s}s is cut to $((WRAP_MAX - 30))s: a record from the launcher is good for ${WRAP_MAX}s at most" >&4
+    s=$((WRAP_MAX - 30))
+  fi
+  wb=$((s + 30))
+  if ! printf '%s' "$prompt" > "$SCRATCH/stdin.txt"; then
+    echo "scaffold-agent: the prompt could not be written to $SCRATCH/stdin.txt for a call through the launcher; nothing more ran" >&4
+    exit 69
+  fi
+  STDIN_FILE="$SCRATCH/stdin.txt"; LIVE_ERR="$SCRATCH/wrap.err"
+  bounded "$s" "$LAUNCH" --wrap "$WRAP_CALLER" --wrap-bound "$wb" -- "$exe" "$@" 2> "$LIVE_ERR"; rc=$?
+  STDIN_FILE=/dev/null; LIVE_ERR=""
+  cat -- "$SCRATCH/wrap.err" >&2
+  grep -q "^wrap:     $WRAP_CALLER, session " "$SCRATCH/wrap.err" && CALL_STARTED=true
+  case "$(tail -n 1 "$SCRATCH/wrap.err")" in "wrap:     the command exited "*) CALL_RAN=true ;; esac
+  if [ "$rc" -eq 137 ]; then
+    # the KILL after the bound: the launcher died without removing its record
+    echo "agent:    the launcher was killed after the bound; its record may stand until its own bound ($(oneline "$(grep -m1 '^record:' "$SCRATCH/wrap.err")"))" >&4
+  fi
+  return "$rc"
+}
+# claude_err <file>: claude's own standard error from a call's. Wrapped, the
+# launcher's lines come first (repo:, state:, claude:, == managed, wrap:,
+# record:) and its last line after; what lies between is claude's.
+claude_err() {
+  if ! $WRAPPED; then cat -- "$1"; return; fi
+  sed -n '/^record:   /,$p' "$1" | sed '1d' | grep -v '^wrap:     the command exited '
 }
 
 # ---- each provider: probe_<name> <exe> <model or ""> sets REASON and
 # returns 0 when it answered; run_<name> <exe> <model or ""> runs PROMPT.
 REASON=""
 
-probe_claude() {
+# probe_claude <exe> <model> <entry> returns 0 answered, 1 UNAVAILABLE, 2
+# the walk stops: VERDICT is REFUSED (this machine stopped the call) or
+# UNREAD (an answer that is none of the known ones). See "Under a gate".
+# A claude entry is UNAVAILABLE ON POSITIVE EVIDENCE ONLY: its executable is
+# absent (the walk's own check), or its answer is one JSON object with is_error true and an
+# HTTP error's api_error_status, 400 to 599 (every real capture of an
+# unavailable claude is such a 429; the 401 and 529 fixtures are derived
+# from one). Anything else stops the walk.
+VERDICT=""
+probe_claude_once() {
   local exe="$1" model="$2" out="$SCRATCH/probe.out" err="$SCRATCH/probe.err" rc
-  local -a a=(-p "$PROBE_PROMPT" --setting-sources user --strict-mcp-config --disable-slash-commands --output-format json --tools "" --no-session-persistence --permission-prompts none)
+  local -a a=(-p --setting-sources user --strict-mcp-config --disable-slash-commands --output-format json --tools "" --no-session-persistence --permission-prompts none)
   [ -n "$model" ] && a+=(--model "$model")
-  if ! command -v jq > /dev/null 2>&1; then REASON="jq is not on PATH; the probe's answer cannot be read"; return 1; fi
-  bounded "$PROBE_TIMEOUT" "$exe" "${a[@]}" > "$out" 2> "$err"; rc=$?
-  if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then REASON="no answer within ${PROBE_TIMEOUT}s (exit $rc)"; return 1; fi
+  claude_call "$PROBE_TIMEOUT" "$PROBE_PROMPT" "$exe" "${a[@]}" > "$out" 2> "$err"; rc=$?
+  # Wrapped, the launcher's own lines say whether claude was asked at all.
+  # Not started: the launcher stopped first (a managed directory that
+  # differs, a refused variable, no repository, or a stall that the bound
+  # ended), and that is this machine's refusal, not an absence, whatever
+  # the exit, a timeout's included (the cold review of 069, finding 1).
+  if $WRAPPED && ! $CALL_STARTED; then
+    VERDICT=REFUSED; REASON="through $LAUNCH --wrap, exit $rc: the launcher did not start the command: $(oneline "$(tail -n 1 "$err")")"; return 2
+  fi
+  # No answer within the bound is not evidence that claude is away: a gate
+  # on this machine whose hook stalls past the bound looks the same (the
+  # second cold review of 069, finding 1). It stops the walk.
+  if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+    VERDICT=UNREAD; REASON="no answer within ${PROBE_TIMEOUT}s (exit $rc): a claude that does not answer cannot be told from a gate on this machine that stalls"; return 2
+  fi
+  if $WRAPPED && ! $CALL_RAN; then
+    VERDICT=UNREAD; REASON="through $LAUNCH --wrap, exit $rc: the command was started and the launcher did not end with its exit: $(oneline "$(tail -n 1 "$err")")"; return 2
+  fi
   if [ ! -s "$out" ] || ! jq -es 'length == 1 and (.[0] | type) == "object"' "$out" > /dev/null 2>&1; then
-    REASON="exit $rc, no single JSON object on stdout: $(oneline "$(cat "$err")")"; return 1
+    VERDICT=UNREAD; REASON="exit $rc, no single JSON object on stdout: $(oneline "$(claude_err "$err")")"; return 2
   fi
   # Only the machine fields are read, as bin/scaffold-launch reads them: a
   # 429 carries "subtype":"success", and a prompt a gate refused has
   # is_error false and no model's usage.
   if jq -e '.is_error == false and (.api_error_status == null) and ((.modelUsage | type) == "object") and ((.modelUsage | length) > 0)' "$out" > /dev/null 2>&1; then
+    if [ "$rc" -ne 0 ]; then
+      VERDICT=UNREAD; REASON="an answer's fields with exit $rc"; return 2
+    fi
     REASON="answered as $(oneline "$(jq -r '.modelUsage | keys_unsorted | join(",")' "$out")")"; return 0
   fi
-  REASON="exit $rc, is_error $(oneline "$(jq -r '.is_error | tostring' "$out")"), status $(oneline "$(jq -r '.api_error_status | tostring' "$out")"), $(oneline "$(jq -r '.api_error // .result // "" | tostring' "$out")")"
-  return 1
+  if jq -e '.is_error == true and (.api_error_status | type) == "number" and .api_error_status >= 400 and .api_error_status <= 599' "$out" > /dev/null 2>&1; then
+    REASON="exit $rc, is_error $(oneline "$(jq -r '.is_error | tostring' "$out")"), status $(oneline "$(jq -r '.api_error_status | tostring' "$out")"), $(oneline "$(jq -r '.api_error // .result // "" | tostring' "$out")")"
+    return 1
+  fi
+  # No error and no API status, and yet no model's usage: nothing was asked
+  # of any model. A hook that blocks a prompt prints exactly this (the
+  # fixture probe-gate-refused.json), with its own line in .result.
+  if jq -e '.is_error == false and (.api_error_status == null)' "$out" > /dev/null 2>&1; then
+    VERDICT=REFUSED; REASON="exit $rc, is_error false and no model was asked: $(oneline "$(jq -r '.result // "" | tostring' "$out")")"; return 2
+  fi
+  VERDICT=UNREAD
+  REASON="exit $rc, is_error $(oneline "$(jq -r '.is_error | tostring' "$out")"), status $(oneline "$(jq -r '.api_error_status | tostring' "$out")"): neither an answer, an error from the API nor a known refusal: $(oneline "$(jq -r '.api_error // .result // "" | tostring' "$out")")"
+  return 2
+}
+probe_claude() {
+  local rc
+  probe_claude_once "$1" "$2"; rc=$?
+  [ "$rc" -eq 2 ] || return "$rc"
+  # Only a refusal is asked again through the launcher: an unread answer
+  # stops here, and a runner's plain form is never moved to the wrapped
+  # one by a shape nobody has read (the second cold review, finding 6).
+  if $WRAPPED || [ "$VERDICT" != REFUSED ]; then return 2; fi
+  if ! can_wrap; then REASON="$REASON -- and $WHY_NOT"; return 2; fi
+  echo "agent:    $3 -- the plain call was $VERDICT ($REASON); asking again through $LAUNCH --wrap $WRAP_CALLER" >&2
+  WRAPPED=true
+  probe_claude_once "$1" "$2"
 }
 run_claude() {
   local exe="$1" model="$2"
@@ -299,8 +511,12 @@ run_claude() {
   # Drive, Sheets, a store's tools and three that run commands sat beside
   # the five file tools). --disable-slash-commands: a prompt that begins
   # with / is text, never a command or a skill.
+  # The output is always JSON, so the final message is read on its fields
+  # and a refused prompt's result (the hook's own line, with is_error
+  # false) is never printed as the agent's answer (the cold review of 069,
+  # finding 3). Without a transcript, one object; with one, the stream.
   local -a a=(-p --setting-sources user --strict-mcp-config --disable-slash-commands --no-session-persistence --permission-mode dontAsk)
-  if [ -n "$TRANSCRIPT" ]; then a+=(--output-format stream-json --verbose); else a+=(--output-format text); fi
+  if [ -n "$TRANSCRIPT" ]; then a+=(--output-format stream-json --verbose); else a+=(--output-format json); fi
   [ -n "$model" ] && a+=(--model "$model")
   if [ "$MODE" = write ]; then
     # Write and Edit exist (--tools) but are approved only under the current
@@ -314,21 +530,56 @@ run_claude() {
   else
     a+=(--tools "$tools" --allowedTools "$tools")
   fi
-  if [ -z "$TRANSCRIPT" ]; then
-    bounded "$TIMEOUT" "$exe" "${a[@]}" -- "$PROMPT"
-    return
-  fi
+  local out="$SCRATCH/run.json"
+  [ -n "$TRANSCRIPT" ] && out="$TRANSCRIPT"
   # With a transcript the provider's standard output is the stream, one JSON
   # object a line. It goes to the file; the final message is read from the
   # last object of type "result" and printed alone. A line that is not JSON
   # stays in the file and is skipped by the read.
-  bounded "$TIMEOUT" "$exe" "${a[@]}" -- "$PROMPT" > "$TRANSCRIPT"; rc=$?
-  [ "$rc" -eq 0 ] || return "$rc"
-  if ! jq -Rn '[inputs | fromjson? | select(type == "object" and .type == "result")] | last' "$TRANSCRIPT" > "$SCRATCH/final.json" 2> /dev/null \
-     || ! jq -e 'type == "object" and .is_error == false and (.api_error_status == null) and (.result | type) == "string"' "$SCRATCH/final.json" > /dev/null 2>&1; then
-    echo "agent:    the transcript holds no final message with is_error false and no API error; see $TRANSCRIPT" >&2
+  claude_call "$TIMEOUT" "$PROMPT" "$exe" "${a[@]}" > "$out"; rc=$?
+  # Wrapped: a launcher that did not start the command, or did not end with
+  # its exit, refused the run on this machine (the cold review's finding 8)
+  # Wrapped, not started: the launcher refused the run, and nothing ran
+  if $WRAPPED && ! $CALL_STARTED; then
+    RUN_REFUSED=true; RUN_WHY="through $LAUNCH --wrap, exit $rc: the launcher did not start the command: $(oneline "$(tail -n 1 "$SCRATCH/wrap.err")")"
+    return 76
+  fi
+  # Started, and the launcher did not end with its exit (it could not
+  # remove its record, its exit 73): the command ran, and in write mode
+  # may have changed files. That is a failure of the run, not a refusal
+  # (the second cold review, finding 3).
+  if $WRAPPED && [ "$rc" -ne 124 ] && [ "$rc" -ne 137 ] && ! $CALL_RAN; then
+    echo "agent:    the command ran, and the launcher did not end with its exit (exit $rc): $(oneline "$(tail -n 1 "$SCRATCH/wrap.err")"); files may have changed, and its record may still stand ($(oneline "$(grep -m1 '^record:' "$SCRATCH/wrap.err")"))" >&2
     return 70
   fi
+  [ "$rc" -eq 0 ] || return "$rc"
+  if [ -z "$TRANSCRIPT" ]; then
+    if ! jq -es 'length == 1 and (.[0] | type) == "object"' "$out" > /dev/null 2>&1; then
+      echo "agent:    the run printed no single JSON object; nothing it printed is an answer" >&2
+      return 70
+    fi
+    cp -- "$out" "$SCRATCH/final.json" || return 70
+  elif ! jq -Rn '[inputs | fromjson? | select(type == "object" and .type == "result")] | last' "$TRANSCRIPT" > "$SCRATCH/final.json" 2> /dev/null; then
+    echo "agent:    the transcript holds no final message; see $TRANSCRIPT" >&2
+    return 70
+  fi
+  # A model's usage is required as the probe requires it. A result with no
+  # error, no API status and no model's usage asked no model: that is a
+  # refused prompt, whose text is the hook's line (the real stream is
+  # tests/fixtures/launch/stream-gate-refused.jsonl), and no final message.
+  if ! jq -e 'type == "object" and .is_error == false and (.api_error_status == null) and (.result | type) == "string" and ((.modelUsage | type) == "object") and ((.modelUsage | length) > 0)' "$SCRATCH/final.json" > /dev/null 2>&1; then
+    if jq -e 'type == "object" and .is_error == false and (.api_error_status == null) and ((.modelUsage | type) != "object" or (.modelUsage | length) == 0)' "$SCRATCH/final.json" > /dev/null 2>&1; then
+      RUN_REFUSED=true; RUN_WHY="the result has no error and no model's usage: no model was asked: $(oneline "$(jq -r '.result // "" | tostring' "$SCRATCH/final.json")")"
+      return 76
+    fi
+    if [ -n "$TRANSCRIPT" ]; then
+      echo "agent:    the transcript holds no final message with is_error false, no API error and a model's usage; see $TRANSCRIPT" >&2
+    else
+      echo "agent:    the run printed no final message with is_error false, no API error and a model's usage" >&2
+    fi
+    return 70
+  fi
+  [ -n "$TRANSCRIPT" ] || { jq -r '.result' "$SCRATCH/final.json"; return; }
   # The tools the session really had, from the stream's own init object:
   # every one must be a tool this mode names. A session with no init object
   # has not shown its tools and is not a pass.
@@ -390,10 +641,23 @@ for e in "${ENTRIES[@]}"; do
     echo "agent:    $e -- UNAVAILABLE ($exe is not installed)" >&2
     continue
   fi
-  if "probe_$name" "$exe" "$model"; then
+  VERDICT=""
+  "probe_$name" "$exe" "$model" "$e"; prc=$?
+  if [ "$prc" -eq 0 ]; then
     echo "agent:    $e -- AVAILABLE ($REASON)" >&2
     CHOSEN="$e"; CHOSEN_EXE="$exe"; CHOSEN_MODEL="$model"
     break
+  fi
+  if [ "$prc" -eq 2 ]; then
+    # Not a provider that is away: the walk stops, and the prompt goes to
+    # no other entry (see "Under a gate").
+    echo "agent:    $e -- ${VERDICT:-REFUSED} ($REASON)" >&2
+    if [ "$VERDICT" = UNREAD ]; then
+      echo "agent:    $name's answer is not one that says it is away (an API error with its HTTP status, or no executable), so no other entry in the order is tried ($ORDER). Nothing ran" >&2
+    else
+      echo "agent:    this machine refused $name; that is not a provider that is away, so no other entry in the order is tried ($ORDER). Nothing ran" >&2
+    fi
+    exit 76
   fi
   echo "agent:    $e -- UNAVAILABLE ($REASON)" >&2
 done
@@ -408,7 +672,12 @@ echo "agent:    running the prompt on $CHOSEN, mode $MODE, bound ${TIMEOUT}s" >&
 if [ -n "$TRANSCRIPT" ] && [ "${CHOSEN%%:*}" != claude ]; then
   echo "agent:    ${CHOSEN%%:*} writes no transcript; '$TRANSCRIPT' stays empty" >&2
 fi
+RUN_REFUSED=false; RUN_WHY=""
 "run_${CHOSEN%%:*}" "$CHOSEN_EXE" "$CHOSEN_MODEL"; rc=$?
+if $RUN_REFUSED; then
+  echo "agent:    $CHOSEN -- REFUSED at the run ($RUN_WHY); nothing it printed is an answer, and no other entry is tried" >&2
+  exit 76
+fi
 if [ "$rc" -eq 0 ]; then
   echo "agent:    $CHOSEN -- done" >&2
   exit 0
