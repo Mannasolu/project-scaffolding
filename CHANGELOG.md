@@ -6,6 +6,71 @@ Versions are stamped in `VERSION`. Downstream projects check with
 Each entry names the rule **and the cost that produced it**. A rule without its
 cost gets deleted later by someone who doesn't know why it's there.
 
+## 1.23.0
+
+**Upgrade note:** `/exit` every open session in the repo first, then
+`bin/scaffold-update` in your own terminal (a session cannot write the
+gate), commit, then launch. **Re-paste the Instructions field** of each
+claude.ai Project: `PROJECT-INSTRUCTIONS.md` changed, and
+`OPERATOR-PROFILE.md` with it (each downstream copy wants
+`bin/scaffold-profile-sync <its directory>`, run from upstream). Synced
+files changed: `.claude/hooks/prompt-gate`, `bin/scaffold-launch`,
+`bin/scaffold-run`, `PROJECT-INSTRUCTIONS.md`,
+`docs/planning/handoff-brief-TEMPLATE.md`. `bin/scaffold-agent` is
+unchanged, byte for byte. A brief written from the old template still
+says "Go by its `good until` time"; there is none to go by. A launch
+record written before this release is read as before; an old closeout
+record that carries `bound-seconds: 3600` is still held to its hour.
+
+**An opening does not expire.** Ruled by the operator on
+`docs/planning/controls-review-070.md`; built in scaffolding 071
+(`docs/specs/opening-before-the-session.md`, section 16; ADR-012's and
+ADR-014's amendments).
+
+- **The gate's 8-hour bound is gone,** with everything built to soften
+  it: the gate's last-hour warning; the launcher's two desktop timers;
+  the `good until` line in the opening, the record and the terminal; the
+  closeout's one hour and its ten-minute warning; `bin/scaffold-run`'s
+  `good until` and `PAST THE BOUND` lines.
+- **Kept, every refusal that is not about a session's age:** no launch
+  record, an ended launch, an opening from before the last boot, a
+  record dated ahead of the clock, an opening that is not open, and
+  `onFailure: block`. A wrapped command's record still names a bound of
+  its own (`bound-seconds:`, 8 hours at most) and is refused past it.
+- **`bin/scaffold-launch --closeout` stays, without its hour.** It is the
+  way back into a conversation whose launch ended before its closeout: a
+  closed tab, a crash, a restart. The session it opens is an ordinary
+  one. Exit 66 is unchanged.
+- **The launcher commits the inbound letters it files,** and **exit 77 is
+  gone.** After `bin/scaffold-file-letter` returns, the launcher reads
+  each filed file's sha256 from disk, compares it with the hash the tool
+  printed (the bytes at the sender's `HEAD`), stages that one path, and
+  makes one commit limited to those paths, `file N inbound letters`,
+  signed as the repo's git settings say. The opening then goes on to its
+  verdict. A link that fails blocks the opening at exit 76 with the lines
+  to run by hand. Letters filed beside one that was refused are committed
+  too, and the refusal still blocks. The record gains one line,
+  `letters-commit: <commit or ->`. The commit is local until the next
+  push, so a sweep from another repo reads this one as ahead by one.
+- **The method's text:** "Claude Code sessions" says an opening does not
+  expire and that a session wanting a fresh view runs the reader again;
+  the first bullet of "Controls" now puts removing the cause first and
+  allows leaving an error with its cost recorded.
+
+**What this accepts, with no new mechanism.** A session can run for days
+on one sweep. A record left by a launcher that was killed outright passes
+a plain resume until the next boot, not for 8 hours (backlog item 243
+stays open). Nothing forces a closeout.
+
+*Cost: the bound answered a predicted problem, a session acting on a
+stale opening, of which the record holds no instance. The review counts
+nine launches cut before their closeout and names eight (two upstream
+and six in two downstream projects), each one waiting on the operator
+when the bound passed, and six further controls
+existed only to soften it. Exit 77 stopped two launches in one evening
+(2026-12-29), and a filed letter whose commit was never made sat
+untracked until a later launch's commit (`04d715b`).*
+
 ## 1.22.0
 
 **Upgrade note:** `bin/scaffold-update`, commit, then launch. No

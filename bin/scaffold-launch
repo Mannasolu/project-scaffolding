@@ -7,8 +7,8 @@
 # In order: refuse a tree with uncommitted changes; read the hooks'
 # registration and the project's declaration (.claude/opening.conf, from
 # HEAD); run the opening -- the repo's state, a bounded fetch, the reader's
-# sweep, the project's own check, the filing of inbound letters -- and stop
-# unless its verdict is open; probe each model in the order with one
+# sweep, the project's own check, the filing of inbound letters and their
+# commit -- and stop unless its verdict is open; probe each model in the order with one
 # print-mode turn and classify the answer from its machine fields, never its
 # prose; save the opening's text and write a record of what is about to be
 # opened, then open the session on the first available model under a session
@@ -18,25 +18,30 @@
 # .claude/hooks/prompt-gate passes prompts only under this record. The
 # session log quotes the record.
 #
-# THE BOUND, AND WHAT WARNS OF IT (the spec's section 14). An opening is
-# good for 8 hours. At launch two transient timers are set in the user's
-# systemd (`systemd-run --user`), one an hour before the bound and one at
-# it; each sends a desktop notification (`notify-send`, urgency critical),
-# so a session that receives no prompt in its last hour is still warned.
-# They are stopped when the session ends. Where systemd-run, systemctl or
-# notify-send is missing, or a timer cannot be set, the launcher says so,
-# writes it in the record and opens the session all the same: the only
-# warning is then the gate's, which needs a prompt.
+# AN OPENING DOES NOT EXPIRE (release 1.23.0 withdrew the 8-hour bound, its
+# two timers and its warning; the spec's section 14). A session is good
+# until it ends or the machine restarts. Its saved text carries the time
+# the opening ran; a session that wants a fresh view runs the reader again.
 #
-# --closeout: FINISH A SESSION THE BOUND CUT. /exit that session first: the
-# bound stops its prompts, not a turn already running. It takes the newest
-# launch in this repo (the pointer's), which must have ended and must not
-# itself be a closeout that ran; runs a fresh opening; and resumes that
-# session's conversation as a fork under a new session id, with a record of
-# its own that carries `closeout-of: <the old id>` and `bound-seconds:
-# 3600`. The gate holds that session to one hour, and the timers are set at
-# ten minutes before it and at it. The tree is not required to be clean
-# (a closeout finishes uncommitted work). The old record is never written.
+# INBOUND LETTERS ARE FILED AND COMMITTED HERE (the spec's section 16).
+# After bin/scaffold-file-letter has filed what the reader listed, the
+# launcher checks each filed file's sha256 against the hash the tool
+# printed (the sender's HEAD bytes, read back from disk), stages that one
+# path, and makes one commit limited to those paths, `file N inbound
+# letters`. The commit is git's own: it is signed as the repo's settings
+# say, in this terminal. A link that fails blocks the opening (exit 76)
+# with the lines to run by hand. A letter is a claim until a session has
+# verified it, committed or not.
+#
+# --closeout: FINISH A SESSION THAT ENDED BEFORE ITS CLOSEOUT (a closed
+# tab, a crash, a restart). /exit that session first if it still runs. It
+# takes the newest launch in this repo (the pointer's), which must have
+# ended and must not itself be a closeout that ran; runs a fresh opening;
+# and resumes that session's conversation as a fork under a new session
+# id, with a record of its own that carries `closeout-of: <the old id>`.
+# The session it opens is an ordinary one. The tree is not required to be
+# clean (a closeout finishes uncommitted work). The old record is never
+# written.
 #
 # THE MANAGED DIRECTORY (the spec's section 15). Where the machine carries
 # Claude Code's managed settings directory, every launch and every wrapped
@@ -63,7 +68,7 @@
 # hours at most): the gate holds it to that, so a record left by a launcher
 # that was killed outright stands no longer.
 # IT IS FOR A CALLER'S COMMAND, NOT FOR A WORKING SESSION: it runs no
-# opening, reads no letters and sets no timers. A working session is opened
+# opening and reads no letters. A working session is opened
 # by the launcher with no --wrap.
 #
 # Usage: bin/scaffold-launch [--allow-dirty] [--closeout] [--probe-only] [--models <m1,m2,...>] [--probe-timeout <seconds>] [-- <arguments passed to claude>]
@@ -109,9 +114,9 @@
 #   73   a file under the state directory could not be written, read back
 #        by hash, or removed; or the record could not be ended
 #   75   every model in the order is UNAVAILABLE: the work waits
-#   76   the opening is blocked, or the managed directory does not match its
-#        manifest; nothing probed, nothing launched, no command run
-#   77   inbound letters were filed; commit them and run the launcher again
+#   76   the opening is blocked (a filed letter that could not be committed
+#        included), or the managed directory does not match its manifest;
+#        nothing probed, nothing launched, no command run
 #   78   the configuration is unusable: the hooks' registration, a settings
 #        file read with it, or .claude/opening.conf at HEAD
 #   124  a probe TIMED OUT
@@ -151,13 +156,9 @@ HOLD_BOUND=30
 FETCH_BOUND=60       # the literal in the fetch line below is what runs
 LETTERS_BOUND=60
 READER_BOUND="${SCAFFOLD_LAUNCH_READER_BOUND:-420}"
-MAX_AGE=28800
-# The gate holds the same two numbers: an opening's bound, and the bound a
-# closeout's record names for itself (prompt-gate, rules 7 and 7a).
-CLOSEOUT_BOUND=3600
-BOUND="$MAX_AGE"     # this launch's bound
-WARN_BEFORE=3600     # the first timer, this long before the bound
-TIMER_BOUND=10       # each call to systemd-run and systemctl
+# The most a wrap record's own bound may name; the gate holds the same
+# number (prompt-gate, rule 7a). It is not the age of any session.
+WRAP_MAX=28800
 FLOOR="2.1.295"
 
 usage() {
@@ -181,12 +182,11 @@ Usage: bin/scaffold-launch [--allow-dirty] [--closeout] [--probe-only] [--models
                               prints goes to standard error
   --wrap-bound <seconds>      beside --wrap: how long the record is good
                               for, 1 to 28800 (default 3600)
-  --closeout                 finish the newest session here, which the
-                              8-hour bound cut or which has ended: a fresh
-                              opening, then that conversation resumed under
-                              a new session id and a one-hour bound. The
-                              tree need not be clean. A closeout is not
-                              closed out again
+  --closeout                 finish the newest session here, which ended
+                              before its closeout: a fresh opening, then
+                              that conversation resumed under a new session
+                              id. The tree need not be clean. A closeout is
+                              not closed out again
   --models <m1,m2,...>        the order to probe; each name lower case
                               letters, digits, '.' and '-'
                               (default: the script's DEFAULT_ORDER)
@@ -211,8 +211,8 @@ Usage: bin/scaffold-launch [--allow-dirty] [--closeout] [--probe-only] [--models
 
 Run in your own terminal, from inside the repo whose session is opened.
 The opening runs first: the repo's state, a fetch, the reader's sweep, the
-project's own check and any inbound letters. Exit 76: the opening is
-blocked. Exit 77: letters were filed; commit them and run it again.
+project's own check and any inbound letters, which it files and commits.
+Exit 76: the opening is blocked. An opening does not expire.
 USAGE
 }
 usage_error() { echo "scaffold-launch: $1" >&2; usage >&2; exit 64; }
@@ -315,8 +315,6 @@ if $CLOSEOUT; then
   # A closeout finishes uncommitted work: its tree is not required clean.
   $ALLOW_DIRTY || DIRTY_WHY="--closeout"
   ALLOW_DIRTY=true
-  BOUND="$CLOSEOUT_BOUND"
-  WARN_BEFORE=$((CLOSEOUT_BOUND / 6))
 fi
 # Refused after --: another session's id (the transcript would not be this
 # launch's), what the launcher sets itself, a session that would not run
@@ -344,8 +342,8 @@ if [ -n "$WRAP" ]; then
     || usage_error "--wrap: '$(oneline "$WRAP")' is not a caller's name (lower case letters, digits, '.', '_' and '-', 64 at most)"
   n_want=2; $WRAP_BOUND_GIVEN && n_want=4
   [ "$N_BEFORE" -eq "$n_want" ] || usage_error "--wrap is given with no other option but --wrap-bound: --wrap <caller> [--wrap-bound <seconds>] -- <command> [arguments]"
-  if ! [[ "$WRAP_BOUND" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$WRAP_BOUND" -gt "$MAX_AGE" ]; then
-    usage_error "--wrap-bound: '$(oneline "$WRAP_BOUND")' is not an integer from 1 to $MAX_AGE"
+  if ! [[ "$WRAP_BOUND" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$WRAP_BOUND" -gt "$WRAP_MAX" ]; then
+    usage_error "--wrap-bound: '$(oneline "$WRAP_BOUND")' is not an integer from 1 to $WRAP_MAX"
   fi
   [ "${#PASS[@]}" -ge 1 ] || usage_error "--wrap needs a command after --"
   [ -n "${PASS[0]}" ] || usage_error "--wrap: the command's first word is empty"
@@ -660,14 +658,13 @@ read_closeout() {
     echo "closeout: the closeout $first never started a session (it left no transcript); closing out the session it named"
   fi
   if [ "$CO_ENDED" -eq 0 ]; then
-    # No end: its launcher is still running, or was killed. The gate stops
-    # that session's prompts past its bound, not a turn already running,
-    # so only a record from before the last boot is known to be dead.
+    # No end: its launcher is still running, or was killed. Only a record
+    # from before the last boot is known to be dead.
     if [ "$CO_EPOCH_N" -ne 1 ] || ! [[ "$CO_EPOCH" =~ $DIGITS_RE ]]; then
       closeout_error "session $id has not ended and its record gives no readable time: /exit that session first"
     fi
     if [ "$CO_EPOCH" -ge "$BTIME" ]; then
-      closeout_error "session $id has not ended: /exit that session first, then run this again (a turn already running is not stopped by the bound)"
+      closeout_error "session $id has not ended: /exit that session first, then run this again"
     fi
   fi
   path="$(transcript_of "$id")"
@@ -675,7 +672,7 @@ read_closeout() {
     closeout_error "session $id has no transcript to resume (a readable, regular file that is not empty) at $path"
   fi
   CLOSEOUT_OF="$id"
-  echo "closeout: of session $id -- a fresh opening, then its conversation under a new id and a bound of $BOUND s"
+  echo "closeout: of session $id -- a fresh opening, then its conversation under a new id"
 }
 
 # ---- 4.1 step 2: the registration, and the settings files read with it ----
@@ -929,14 +926,98 @@ check_is_heads() {
 }
 # check_at_unclean: whether the check runs at a tree that is not clean. A
 # closeout does not run it there, as before 1.21.0: it exists to finish a
-# session the bound cut, and a project's check must not stand between
-# that session and its commits.
+# session that ended before its closeout, and a project's check must not
+# stand between that session and its commits.
 check_at_unclean() {
   if $CLOSEOUT; then CHECK_DIFFERS="a closeout does not run it there"; return 1; fi
   check_is_heads
 }
+# commit_filed <the new entries of git status> : the letters the tool filed
+# in this run, committed here (section 16). The tool's `to commit:` lines
+# are read as data and never run as text: each must be, byte for byte, the
+# line the tool writes for a path under docs/correspondence and a sha256;
+# there must be one for each new entry and none besides. For each, the
+# file's hash is read from disk and compared, and that one path is staged.
+# Then one commit limited to those paths, and a read of what it holds.
+# Sets LETTERS_COMMIT (the commit) on success; on a failure LETTERS_WHY
+# says which link failed, and nothing after it ran.
+LETTERS_COMMIT=""; LETTERS_WHY=""; LETTERS_BAD=false
+PATH_RE='^docs/correspondence/[A-Za-z0-9][A-Za-z0-9._-]*\.md$'
+SHA_RE='^[0-9a-f]{64}$'
+commit_filed() {
+  local new="$1" line rest path hash want got rc i held
+  local -a paths=() hashes=()
+  # the fixed text of the tool's line, around its path and its hash
+  local p1='to commit: [ "$(sha256sum ' p2=' | cut ' p3='" = "' p4='" ] && git add '
+  # the two patterns match bytes: in a UTF-8 locale [A-Za-z] takes
+  # accented letters too, which git then prints quoted
+  local LC_ALL=C
+  LETTERS_COMMIT=""; LETTERS_WHY=""
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in "to commit:"*) ;; *) continue ;; esac
+    rest="${line#"$p1"}"
+    path="${rest%%"$p2"*}"
+    rest="${rest#*"$p3"}"
+    hash="${rest%%"$p4"*}"
+    want="to commit: [ \"\$(sha256sum ${path} | cut -d' ' -f1)\" = \"${hash}\" ] && git add ${path}"
+    if [ "$line" != "$want" ] || ! [[ "$path" =~ $PATH_RE ]] || ! [[ "$hash" =~ $SHA_RE ]]; then
+      LETTERS_WHY="a 'to commit:' line of the filing tool is not in the form the launcher reads"; return 1
+    fi
+    for got in "${paths[@]}"; do
+      if [ "$got" = "$path" ]; then LETTERS_WHY="the filing tool named $path to commit twice"; return 1; fi
+    done
+    paths+=("$path"); hashes+=("$hash")
+  done < "$SCRATCH/tool.out"
+  if [ "${#paths[@]}" -ne "$N_FILED" ]; then
+    LETTERS_WHY="the filing tool named ${#paths[@]} letters to commit, and the tree holds $N_FILED new entries under docs/correspondence: $(oneline "$(tr '\n' ' ' <<< "$new")")"; return 1
+  fi
+  for path in "${paths[@]}"; do
+    if ! grep -q -x -F -- "?? $path" <<< "$new"; then
+      LETTERS_WHY="$path is named by the filing tool and is not a new untracked entry of this run"; return 1
+    fi
+  done
+  for i in "${!paths[@]}"; do
+    path="${paths[$i]}"; hash="${hashes[$i]}"
+    if [ -L "$TOP/$path" ] || [ ! -f "$TOP/$path" ]; then
+      LETTERS_WHY="$path is not a regular file"; return 1
+    fi
+    if ! got="$(sha_of_file "$TOP/$path")" || [ "$got" != "$hash" ]; then
+      LETTERS_WHY="$path reads sha256 ${got:-(unread)}, not the $hash the filing tool printed"; return 1
+    fi
+    if ! git add -- "$path" > "$SCRATCH/commit.out" 2>&1; then
+      say_file "$SCRATCH/commit.out"
+      LETTERS_WHY="git add of $path failed"; return 1
+    fi
+  done
+  held="$(git rev-parse HEAD 2> /dev/null)"
+  say "letters: committing $N_FILED filed (git may ask here for the signing key's passphrase; Ctrl-C leaves it, and the opening is then blocked)"
+  # in the foreground, the terminal its own: a signing prompt is git's
+  git commit -m "file $N_FILED inbound letters" -- "${paths[@]}" > "$SCRATCH/commit.out" 2> "$SCRATCH/commit.err" < /dev/null
+  rc=$?
+  say_file "$SCRATCH/commit.out"; say_file "$SCRATCH/commit.err"
+  if [ "$rc" -ne 0 ]; then LETTERS_WHY="git commit exit $rc"; return 1; fi
+  if ! got="$(git rev-parse HEAD 2> /dev/null)" || [ -z "$got" ] || [ "$got" = "$held" ]; then
+    LETTERS_WHY="git commit exited 0 and HEAD did not move"; return 1
+  fi
+  # what the commit holds, read from the commit: those paths, each added
+  want="$(printf 'A\t%s\n' "${paths[@]}" | LC_ALL=C sort)"
+  if ! rest="$(git diff-tree --no-commit-id --name-status -r --root HEAD 2> /dev/null | LC_ALL=C sort; exit "${PIPESTATUS[0]}")" || [ "$rest" != "$want" ]; then
+    LETTERS_COMMIT="$got"
+    LETTERS_WHY="the commit $got does not hold exactly the filed letters, each added -- read it with git show --stat $got"; return 1
+  fi
+  LETTERS_COMMIT="$got"
+  # and its bytes: git reads the tree again at the commit, and a filter
+  # (an end-of-line conversion) can store other bytes than the file's
+  for i in "${!paths[@]}"; do
+    rest="$(git cat-file blob "HEAD:${paths[$i]}" 2> /dev/null | sha256sum | cut -d' ' -f1; exit "${PIPESTATUS[0]}")" || rest="(unread)"
+    if [ "$rest" != "${hashes[$i]}" ]; then
+      LETTERS_WHY="the commit $got holds ${paths[$i]} with sha256 $rest, not the ${hashes[$i]} the filing tool printed"; return 1
+    fi
+  done
+  return 0
+}
 run_opening() {
-  local out err line t0 us b before after tokens=()
+  local out err line t0 us b before after new tokens=()
   OPEN_START="$(date +%s)"
   # The v1.13.0 gate read one verdict file per repo; this repo's is removed
   # at every opening, so an old gate cannot pass on what it left. Other
@@ -1094,8 +1175,9 @@ run_opening() {
         echo "scaffold-launch: git status failed; nothing probed" >&2; exit 65
       fi
       # in the foreground: local and short. An interrupt during it is held
-      # until what it filed has been read from the tree, so the commit
-      # lines are printed before the launcher stops (4.10).
+      # until what it filed has been read from the tree and its commit has
+      # been tried, so the commit lines of letters left uncommitted are
+      # printed before the launcher stops (4.10).
       HELD=false
       trap 'HELD=true' INT TERM HUP
       "$TOP/bin/scaffold-file-letter" "${tokens[@]}" > "$SCRATCH/tool.out" 2> "$SCRATCH/tool.err" < /dev/null
@@ -1109,7 +1191,8 @@ run_opening() {
       fi
       # the entries present after and not before: read from the tree, not
       # from the tool's prose
-      N_FILED="$(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | grep -c .)"
+      new="$(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after"))"
+      N_FILED="$(grep -c . <<< "$new")"
       N_FILED="$((N_FILED))"
       if [ "$N_FILED" -gt 0 ]; then
         # the tool's output without its `to commit:` lines: those are
@@ -1125,20 +1208,53 @@ run_opening() {
         say_file "$SCRATCH/tool.out"
       fi
       say_file "$SCRATCH/tool.err"
+      # What was filed is committed here, whatever the tool's exit: each
+      # filed letter is checked alone, and one left uncommitted would stop
+      # the next launch at its tree. COMMIT_LINES holds the lines to run by
+      # hand while the commit is not made; any stop prints them.
       if [ "$N_FILED" -gt 0 ]; then
-        COMMIT_LINES="$(grep '^to commit:' "$SCRATCH/tool.out")"
+        COMMIT_LINES="$(grep -a '^to commit:' "$SCRATCH/tool.out")"
         [ -n "$COMMIT_LINES" ] && COMMIT_LINES+=$'\n'
-        COMMIT_LINES+="then: git commit -m \"file $N_FILED inbound letters\""
-        while IFS= read -r line; do say "$line"; done <<< "$COMMIT_LINES"
+        # the by-hand commit is limited to the new entries, as the
+        # launcher's own is: other staged work is not swept into it
+        COMMIT_LINES+="then: git commit -m \"file $N_FILED inbound letters\" --"
+        while IFS= read -r line; do
+          [ -n "$line" ] && COMMIT_LINES+="$(printf ' %q' "${line#?? }")"
+        done <<< "$new"
+        STEP="committing filed letters"
+        if $HELD; then
+          # an interrupt is the operator's stop: no commit is made after it
+          LETTERS_WHY="an interrupt arrived before the commit"
+          say "letters: NOT COMMITTED -- $LETTERS_WHY"
+        elif commit_filed "$new"; then
+          COMMIT_LINES=""
+          say "letters: committed $N_FILED as $LETTERS_COMMIT (file $N_FILED inbound letters); HEAD is now that commit, after the == repo line above"
+        elif [ -n "$LETTERS_COMMIT" ]; then
+          # a commit was made and is not what was checked: the by-hand
+          # lines would be wrong now, so none is printed
+          COMMIT_LINES=""; LETTERS_BAD=true
+          say "letters: A COMMIT WAS MADE AND IS NOT WHAT WAS CHECKED -- $LETTERS_WHY"
+        else
+          say "letters: NOT COMMITTED -- $LETTERS_WHY"
+        fi
       fi
       trap on_interrupt HUP INT TERM  # the handler again, after the hold
-      if $HELD; then on_interrupt; fi
+      if $HELD; then
+        # on_interrupt prints the lines of letters left uncommitted
+        on_interrupt
+      fi
+      if $LETTERS_BAD; then
+        VERDICT="blocked: the commit $LETTERS_COMMIT, made for $N_FILED filed letters, is not what the launcher checked ($LETTERS_WHY) -- read it with git show --stat, then run the launcher again"
+        VERDICT_EXIT=76; return 0
+      fi
+      if [ -n "$COMMIT_LINES" ]; then
+        while IFS= read -r line; do say "$line"; done <<< "$COMMIT_LINES"
+        COMMIT_LINES=""  # printed here, once
+        VERDICT="blocked: $N_FILED filed letters were not committed ($LETTERS_WHY) -- run the lines above, then run the launcher again"
+        VERDICT_EXIT=76; return 0
+      fi
       if [ "$TOOL_RC" -ne 0 ]; then
         VERDICT="blocked: a letter was not filed (scaffold-file-letter exit $TOOL_RC)"; VERDICT_EXIT=76; return 0
-      fi
-      if [ "$N_FILED" -gt 0 ]; then
-        VERDICT="stopped: $N_FILED letters filed -- stage and commit them with the lines above, then run the launcher again"
-        VERDICT_EXIT=77; return 0
       fi
     fi
   fi
@@ -1564,7 +1680,7 @@ fail_record() {
   exit 73
 }
 write_record_and_pointer() {
-  local dir text want got line a waited ptr ptr_text head good filed_n opening_sha
+  local dir text want got line a waited ptr ptr_text head filed_n opening_sha
   # 1. the session id.
   UUID="$(new_uuid)" || exit 70
   dir="$STATE/$REPO"
@@ -1573,15 +1689,14 @@ write_record_and_pointer() {
   # preview, then the sections in the order they ran. Written beside its
   # final name, read back by hash, renamed; before the record, which
   # carries its hash.
-  good="$(stamp_of $((OPEN_START + BOUND)))"
   filed_n="$N_FILED"; [ "$filed_n" = "-" ] && filed_n=0
   OPENING_TMP="$dir/$UUID.opening.tmp"; OPENING_FILE="$dir/$UUID.opening"
   head="== opening: run by bin/scaffold-launch before this session, as the operator"$'\n'
   head+="ran: $(stamp_of "$OPEN_START") to $(stamp_of "$OPEN_END")"$'\n'
-  head+="good until: $good; after it the gate refuses every prompt -- /exit and run the launcher again"$'\n'
+  head+="holds: until this session ends or the machine restarts; for a fresh view, run the reader again"$'\n'
   head+="session: $UUID"$'\n'
   if $CLOSEOUT; then
-    head+="closeout of: $CLOSEOUT_OF -- that conversation, resumed under this id and a bound of $BOUND s; a closeout is not closed out again"$'\n'
+    head+="closeout of: $CLOSEOUT_OF -- that conversation, resumed under this id; a closeout is not closed out again"$'\n'
   fi
   head+="gate: $(oneline "$VERDICT")"$'\n'
   head+="fetch exit: $FETCH_RC | behind upstream: $BEHIND | reader exit: $READER_RC | check exit: $CHECK_RC | letters filed: $filed_n"$'\n'
@@ -1607,7 +1722,6 @@ write_record_and_pointer() {
   text+="opening-epoch: $OPEN_START"$'\n'
   if $CLOSEOUT; then
     text+="closeout-of: $CLOSEOUT_OF"$'\n'
-    text+="bound-seconds: $BOUND"$'\n'
   fi
   text+="fetch: $FETCH_RC"$'\n'
   text+="behind: $BEHIND"$'\n'
@@ -1616,6 +1730,7 @@ write_record_and_pointer() {
   text+="check-path: $(oneline "${CHECK:-none}")"$'\n'
   text+="check-exit: $CHECK_RECORD"$'\n'
   text+="letters: $N_LISTED $N_FILED"$'\n'
+  text+="letters-commit: ${LETTERS_COMMIT:--}"$'\n'
   text+="opening-file: $opening_sha"$'\n'
   text+="order: $ORDER"$'\n'
   for line in "${PROBE_RECORD[@]}"; do text+="$line"$'\n'; done
@@ -1660,7 +1775,7 @@ write_record_and_pointer() {
     if [ -e "$PTR_TMP" ]; then fail_record "could not rename the pointer into place at $ptr"; fi
   fi
   PTR_TMP=""
-  echo "opening:  good until $good"
+  echo "opening:  holds until the session ends or this machine restarts"
 }
 
 # ---- the session, in the foreground, not exec -----------------------------
@@ -1686,90 +1801,6 @@ append() {
   else echo "scaffold-launch: could not append to $REC: $1" >&2; fi
 }
 
-# ---- the two timers (section 14): a warning that needs no prompt ----------
-# Set after the record and its pointer, before the session; stopped at
-# `ended:`. A timer is by the wall clock (--on-calendar), as the gate's age
-# is: a suspended machine's sleep counts, and a timer whose time passed in
-# that sleep fires at the wake. Each call is bounded. Nothing here stops
-# the launch: what could not be set is said on the terminal and written in
-# the record, one `timer: ` line each. The units outlive a killed launcher,
-# and then fire for a record that has no end, which is what that record is.
-TIMER_UNITS=()   # set: systemd-run exited 0
-TIMER_UNSURE=()  # tried and not known set: stopped at the end all the same
-timer_note() { append "timer: $1"; echo "timer:    $1"; }
-set_one_timer() {  # <warn|end> <epoch> <title> <body>
-  local unit="scaffold-bound-$UUID-$1" spec rc
-  if ! spec="$(date -u -d "@$2" '+%Y-%m-%d %H:%M:%S UTC')" || [ -z "$spec" ]; then
-    timer_note "$1 NOT SET: the time $2 could not be written"
-    return 0
-  fi
-  timeout -k 2 "$TIMER_BOUND" systemd-run --user --collect --unit="$unit" --on-calendar="$spec" \
-    --timer-property=AccuracySec=1s --description="scaffold-launch: the $1 timer of session $UUID" \
-    notify-send -u critical -a scaffold-launch "$3" "$4" < /dev/null > "$SCRATCH/timer.out" 2>&1
-  rc=$?
-  if [ "$rc" -eq 0 ]; then
-    TIMER_UNITS+=("$unit.timer")
-    timer_note "$1 set for $(stamp_of "$2") ($unit.timer)"
-  else
-    # A call ended at its bound may have made the unit before it was ended.
-    TIMER_UNSURE+=("$unit.timer")
-    timer_note "$1 NOT SET (systemd-run exit $rc; 124 is its ${TIMER_BOUND} s bound): $(oneline "$(cat "$SCRATCH/timer.out")")"
-  fi
-}
-set_timers() {
-  local tool now end warn mins short="${UUID%%-*}" at after name
-  for tool in systemd-run systemctl notify-send; do
-    if ! command -v "$tool" > /dev/null; then
-      timer_note "NONE SET: $tool is not on PATH. The only warning is the gate's, which needs a prompt"
-      return 0
-    fi
-  done
-  now="$(date +%s)"; end=$((OPEN_START + BOUND)); warn=$((end - WARN_BEFORE)); mins=$((WARN_BEFORE / 60))
-  at="$(date -d "@$end" +%H:%M)"
-  # The repo's name is the one text here the launcher did not write. It
-  # stands after the title's first words, so a leading dash is no option
-  # to notify-send; a `$` in it is written as `_`, since systemd expands
-  # `$NAME` in a command's arguments.
-  name="$(oneline "$REPO")"; name="${name//\$/_}"
-  if $CLOSEOUT; then after="/exit. A closeout is not closed out again: the work goes on in a new session"
-  else after="/exit, then: bin/scaffold-launch --closeout"; fi
-  if [ "$warn" -gt "$now" ]; then
-    set_one_timer warn "$warn" "$mins minutes left: $name" "Session $short is good until $at. Begin the closeout now."
-  else
-    timer_note "warn NOT SET: its time, $(stamp_of "$warn"), has passed"
-  fi
-  if [ "$end" -gt "$now" ]; then
-    set_one_timer end "$end" "Time is up: $name" "Session $short refuses every prompt from $at. $after"
-  else
-    timer_note "end NOT SET: its time, $(stamp_of "$end"), has passed"
-  fi
-}
-# Exit 5 is systemctl's for a unit that is not loaded: a timer that fired
-# and was collected, or one that was never made (read on systemd 259,
-# scaffolding 066). A timer recorded NOT SET is stopped too, and only a
-# stop that found it, or failed, is written.
-stop_timers() {
-  local u rc
-  for u in "${TIMER_UNITS[@]}"; do
-    timeout -k 2 "$TIMER_BOUND" systemctl --user stop "$u" < /dev/null > "$SCRATCH/timer.out" 2>&1
-    rc=$?
-    case "$rc" in
-      0) append "timer: stopped $u" ;;
-      5) append "timer: already gone $u" ;;
-      *) append "timer: COULD NOT BE STOPPED $u (systemctl exit $rc)"
-         echo "scaffold-launch: the timer $u could not be stopped (systemctl exit $rc; 124 is its ${TIMER_BOUND} s bound) and may still notify: $(oneline "$(cat "$SCRATCH/timer.out")")" >&2 ;;
-    esac
-  done
-  for u in "${TIMER_UNSURE[@]}"; do
-    timeout -k 2 "$TIMER_BOUND" systemctl --user stop "$u" < /dev/null > "$SCRATCH/timer.out" 2>&1
-    rc=$?
-    case "$rc" in
-      0) append "timer: stopped $u (it was recorded NOT SET, and was there)" ;;
-      5) ;;
-      *) append "timer: NOT KNOWN GONE $u (recorded NOT SET; systemctl exit $rc)" ;;
-    esac
-  done
-}
 # Each transcript line is parsed alone, so one unparsable line is counted
 # and the rest are still read. The parse result is wrapped in an array, so a
 # literal null or false line is a JSON value, not a failure.
@@ -1809,12 +1840,10 @@ after_session() {
   if ! printf '%s\n' "ended: $(now_stamp)" >> "$REC"; then
     if ! printf '%s\n' "ended: $(now_stamp)" >> "$REC"; then
       echo "scaffold-launch: could not end the record at $REC; a resume of this session would pass the gate -- remove the record" >&2
-      { stop_timers; }
       exit 73
     fi
   fi
   N_APPENDED=$((N_APPENDED + 1))
-  stop_timers
   append "exit: $SESSION_EXIT"
   slug="${TOP//[^A-Za-z0-9]/-}"
   path="$CONFIG_DIR/projects/$slug/$UUID.jsonl"
@@ -1944,7 +1973,6 @@ fi
 write_record_and_pointer  # the saved opening, the record, the pointer
 echo "launch:   $LAUNCH_MODEL, session $UUID"
 echo "record:   $REC"
-set_timers
 run_session
 after_session
 exit "$SESSION_EXIT"

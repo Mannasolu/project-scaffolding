@@ -1,10 +1,14 @@
 #!/bin/bash -p
 # UserPromptSubmit hook: pass a prompt only in a session that
 # bin/scaffold-launch opened, whose opening was open, whose launch has not
-# ended, and whose opening started since the machine last booted and no
-# more than 8 hours ago (docs/specs/opening-before-the-session.md, 4.5).
-# A record may name a shorter bound of its own, one line `bound-seconds:
-# <digits>` (a closeout launch's hour; section 14); it cannot name a longer.
+# ended, and whose opening started since the machine last booted
+# (docs/specs/opening-before-the-session.md, 4.5). An opening does not
+# expire: no rule here refuses a session for its age (release 1.23.0).
+# A record may name a bound of its own, one line `bound-seconds: <digits>`,
+# and is then refused past it: the launcher writes one only in the record
+# of a wrapped command (section 15), so that a record left by a launcher
+# killed outright does not stand until the next boot. It is not a
+# session's bound.
 # Exit 2 refuses the prompt; stderr is the reason shown to the operator.
 #
 # It takes no arguments, writes nothing, and reads nothing from the
@@ -18,18 +22,15 @@
 # Register it with "onFailure": "block", so a gate that cannot start
 # refuses the prompt too (Claude Code 2.1.295 or later).
 #
-# In the opening's last hour (the last sixth of a bound under two hours:
-# a closeout's last ten minutes) a pass also prints one JSON object on
-# standard output: systemMessage (a warning Claude Code shows the
-# operator) and additionalContext (added to the session's context), the
-# same line in both.
+# A pass prints nothing.
 #
 # The boot-time file's path is written once, on the next line, and
 # nowhere else in this file: the suites replace that one literal to
 # choose a boot time.
 STAT=/proc/stat
-MAX_AGE=28800
-LAST_HOUR=3600
+# The most a record's own bound may name (the launcher's limit on
+# --wrap-bound). It is not the age of any session.
+RECORD_BOUND_MAX=28800
 
 refuse() {
   echo "Session gate -- $1. /exit, then open the session with bin/scaffold-launch." >&2
@@ -113,35 +114,29 @@ if [ "$T" -lt "$B" ]; then
   refuse "this session was launched before the machine's last boot (opening $T, boot $B)"
 fi
 
-# ---- rule 7: the age ---------------------------------------------------
+# ---- rule 7: the clock, and a record dated ahead of it ------------------
+# No age is refused here. The future test stays for rule 6: a record dated
+# ahead of the clock would pass the boot comparison across every reboot.
 N="$(date +%s 2> /dev/null)"
 [[ "$N" =~ $DIGITS_RE ]] || refuse "the clock could not be read"
 if [ "$T" -gt $((N + 300)) ]; then
   refuse "this session's opening is dated in the future (opening $T, now $N)"
 fi
-AGE=$((N - T))
-if [ "$AGE" -gt "$MAX_AGE" ]; then
-  refuse "this session's opening is older than 8 hours (opening $T, now $N, $AGE s)"
-fi
 
-# ---- rule 7a: the record's own bound, which can only shorten ------------
-# A closeout launch's record carries one line `bound-seconds: <digits>`.
-# No such line: the bound is MAX_AGE. More than one, a value that is not
-# digits, or one above MAX_AGE: refuse. No record lengthens the bound.
-BOUND="$MAX_AGE"
-WARN="$LAST_HOUR"
+# ---- rule 7a: a record's own bound --------------------------------------
+# A wrapped command's record carries one line `bound-seconds: <digits>`.
+# No such line: no bound. More than one, a value that is not digits, or
+# one above RECORD_BOUND_MAX: refuse.
 nbound="$(count_prefix 'bound-seconds: ')"
 if [ "$nbound" -gt 0 ]; then
   if [ "$nbound" -eq 1 ]; then BOUND="$(value_of 'bound-seconds: ')"; else BOUND=""; fi
-  if ! [[ "$BOUND" =~ $DIGITS_RE ]] || [ "$BOUND" -gt "$MAX_AGE" ]; then
+  if ! [[ "$BOUND" =~ $DIGITS_RE ]] || [ "$BOUND" -gt "$RECORD_BOUND_MAX" ]; then
     refuse "this session's launch record carries no readable bound"
   fi
+  AGE=$((N - T))
   if [ "$AGE" -gt "$BOUND" ]; then
     refuse "this session's opening is older than its bound of $BOUND s (opening $T, now $N, $AGE s)"
   fi
-  # The warning's window: the last hour of a bound of two hours or more,
-  # the last sixth of a shorter one.
-  if [ "$BOUND" -lt $((2 * LAST_HOUR)) ]; then WARN=$((BOUND / 6)); fi
 fi
 
 # ---- rules 8 and 9: the opening ----------------------------------------
@@ -152,13 +147,5 @@ if [ "$has_opening" -gt 0 ] && [ "$(count_prefix 'opening: open:')" -eq 0 ]; the
   refuse "this session's record carries no open opening"
 fi
 
-# ---- rule 10: pass, and the last hour ----------------------------------
-LEFT=$((BOUND - AGE))
-if [ "$LEFT" -le "$WARN" ]; then
-  M=$((LEFT / 60))
-  MSG="Session gate -- this session's opening expires in $M minutes; after that every prompt is refused. Begin the closeout now: finish, hand over the commits, /exit."
-  # A failed print must not change the exit: any exit but 0 would refuse
-  # the prompt under onFailure: block.
-  jq -n --arg m "$MSG" '{systemMessage: $m, hookSpecificOutput: {hookEventName: "UserPromptSubmit", additionalContext: $m}}' || true
-fi
+# ---- rule 10: pass ------------------------------------------------------
 exit 0

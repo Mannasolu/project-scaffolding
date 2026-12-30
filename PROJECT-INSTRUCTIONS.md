@@ -62,11 +62,14 @@ names the hard line it touches. If it names none, it does the work.**
 
 ## Controls
 
-- **A control changes the system; it does not police attention.** The fix
-  makes the error impossible or loud: a check that fails, a gate that
-  refuses, a permission removed. Search the whole space of controls,
-  including ones only the operator can apply. A prohibition in a prompt is
-  not a control. A restriction on an agent is proven by a real agent's run
+- **A recurring error is answered at its cause.** Removing the cause, which
+  may be another control, comes first; leaving the error, with its cost
+  recorded, is a valid answer. A control changes the system; it does not
+  police attention: it makes the error impossible or loud (a check that
+  fails, a gate that refuses, a permission removed). Search every answer,
+  including ones only the operator can apply, and weigh each against what
+  it costs the operator at every run. A prohibition in a prompt is not a
+  control. A restriction on an agent is proven by a real agent's run
   and its transcript, with positive controls; a text-matching deny rule is
   not a boundary. When the slip is a person's, hand back the corrected step.
 - **A procedure that changes a running system or cannot be undone** (a
@@ -148,11 +151,11 @@ through one adapter command, which tries an ordered list of providers.
 `bin/scaffold-launch` opens every session. It runs the opening checks in
 the operator's terminal and opens only on an open verdict. The gate
 refuses prompts in a session the launcher did not open, one whose launch
-ended, and one past its "good until" time or the last boot. Begin the
-closeout an hour before that time; the launcher sets a desktop
-notification then and at the bound. A session the bound cut is ended
-with `/exit` and finished with `bin/scaffold-launch --closeout`: a fresh
-opening, the same conversation, one hour. Never `/clear`; `/exit` and launch again.
+ended, and one opened before the last boot. An opening does not expire;
+its text carries the time it ran. A session that wants a fresh view
+runs the reader again. A session that ended before its closeout is
+finished with `bin/scaffold-launch --closeout`: a fresh opening, the
+same conversation. Never `/clear`; `/exit` and launch again.
 
 **When the opening is blocked behind upstream,** bring the repo current
 in your terminal, from its directory, then launch again:

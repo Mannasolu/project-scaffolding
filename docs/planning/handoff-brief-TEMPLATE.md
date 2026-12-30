@@ -44,9 +44,9 @@ Closed this session: none.
 ## Opening the next chat -- [project] session [NNN+1] <!-- required -->
 
 **Route A -- Claude Code.** The launcher runs the opening in your terminal.
-A blocked opening, or one that filed letters, stops with the lines to run;
-run the launcher again after them. It opens on the first model that answers.
-Go by its `good until` time. End with `/exit` after the closeout's commit.
+It files and commits inbound letters itself. A blocked opening stops with
+the lines to run; run the launcher again after them. It opens on the first
+model that answers. End with `/exit` after the closeout's commit.
 
 In your terminal:
 
