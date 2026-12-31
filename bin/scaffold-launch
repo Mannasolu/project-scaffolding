@@ -43,6 +43,34 @@
 # clean (a closeout finishes uncommitted work). The old record is never
 # written.
 #
+# THE EFFORT LEVEL (docs/specs/scaffold-launch-effort.md; release 1.24.0).
+# Every session is started with CLAUDE_CODE_EFFORT_LEVEL set to one level,
+# DEFAULT_EFFORT below unless --effort names another, and with
+# CLAUDE_CODE_DISABLE_FAST_MODE=1. Both are set for the session's command
+# alone and never in the launcher's own environment: the launcher adds
+# nothing to what else it starts (a variable the caller's terminal already
+# holds still reaches the reader, the check and git). There too
+# CLAUDE_CODE_SUBAGENT_EFFORT is removed, so nothing the terminal carries
+# sets a second level. The variable outranks a --effort flag and reaches a
+# subagent on another model (both read by runs on 2.1.330; the spec's
+# section 7), so --effort after -- is refused, and so is --fast-mode. By
+# the vendor's documents the variable also overrides /effort inside the
+# session, and the other variable disables /fast; NEITHER IS READ BY A RUN
+# YET. Another level is another launch. A probe keeps its own --effort low
+# and is started with the two effort variables removed, since the variable
+# would outrank its flag. The record carries the level asked, before the
+# session (`effort:`, `fast-mode:`: what was set, not what was observed),
+# and after it the levels and speeds the session's own transcripts name,
+# with one line that compares the two for the main session:
+# `effort-check:` same, differs or not read. A difference is loud and does
+# not change the exit. NOT COVERED: other options and variables that, by
+# their names, set how much a session thinks. `--thinking` and
+# `--max-thinking-tokens` pass after --, and CLAUDE_CODE_DISABLE_THINKING,
+# CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING and MAX_THINKING_TOKENS reach the
+# session from the caller's environment. What each does is unread, and no
+# record line names them. --wrap sets none of this: its command is the
+# caller's, and the environment passes through.
+#
 # THE MANAGED DIRECTORY (the spec's section 15). Where the machine carries
 # Claude Code's managed settings directory, every launch and every wrapped
 # command first compares it with a root-owned manifest kept outside it: each
@@ -71,7 +99,7 @@
 # opening and reads no letters. A working session is opened
 # by the launcher with no --wrap.
 #
-# Usage: bin/scaffold-launch [--allow-dirty] [--closeout] [--probe-only] [--models <m1,m2,...>] [--probe-timeout <seconds>] [-- <arguments passed to claude>]
+# Usage: bin/scaffold-launch [--allow-dirty] [--closeout] [--probe-only] [--models <m1,m2,...>] [--effort <level>] [--probe-timeout <seconds>] [-- <arguments passed to claude>]
 #        bin/scaffold-launch --wrap <caller> [--wrap-bound <seconds>] -- <command> [arguments]
 #
 # Run in your own terminal, from anywhere inside the repo. Never inside a
@@ -87,6 +115,12 @@
 #   CLAUDE_CONFIG_DIR       the transcripts are read under
 #                           ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/,
 #                           and the user's settings.json beside them
+#   CLAUDE_CODE_EFFORT_LEVEL, CLAUDE_CODE_DISABLE_FAST_MODE,
+#   CLAUDE_CODE_SUBAGENT_EFFORT
+#                           what the caller's environment holds of these
+#                           does not reach the session: the first two are
+#                           set for it and the third removed. A probe is
+#                           started without the first and the third
 #   SCAFFOLD_LAUNCH_READER_BOUND  (tests only) the reader's bound in
 #                           seconds, 1 to 999 (default 420)
 #   SCAFFOLD_LAUNCH_HOLD    (tests only) a path; the launcher waits, after the
@@ -136,6 +170,14 @@ set -uo pipefail
 # profile's order changes this constant in the same commit.
 DEFAULT_ORDER=fable,opus
 
+# The effort level implements the operator's ruling that diligence outranks
+# speed (docs/specs/scaffold-launch-effort.md, decision 1): one level for
+# every repo and every kind of session, one step below the highest, which
+# the vendor's own page says to test before adopting broadly. No such test
+# has been made. bin/scaffold-agent holds the same constant for a cold
+# review; a change here changes it there in the same commit.
+DEFAULT_EFFORT=xhigh
+
 # The boot-time file's path is written once, on the next line, and nowhere
 # else in this file: the suite replaces that one literal to choose a file.
 STAT=/proc/stat
@@ -163,7 +205,7 @@ FLOOR="2.1.295"
 
 usage() {
   cat <<'USAGE'
-Usage: bin/scaffold-launch [--allow-dirty] [--closeout] [--probe-only] [--models <m1,m2,...>] [--probe-timeout <seconds>] [-- <arguments passed to claude>]
+Usage: bin/scaffold-launch [--allow-dirty] [--closeout] [--probe-only] [--models <m1,m2,...>] [--effort <level>] [--probe-timeout <seconds>] [-- <arguments passed to claude>]
        bin/scaffold-launch --wrap <caller> [--wrap-bound <seconds>] -- <command> [arguments]
 
   --wrap <caller> -- <command> [arguments]
@@ -190,6 +232,13 @@ Usage: bin/scaffold-launch [--allow-dirty] [--closeout] [--probe-only] [--models
   --models <m1,m2,...>        the order to probe; each name lower case
                               letters, digits, '.' and '-'
                               (default: the script's DEFAULT_ORDER)
+  --effort <level>            the effort level the session is started at:
+                              low, medium, high, xhigh or max (default: the
+                              script's DEFAULT_EFFORT). It is set by
+                              CLAUDE_CODE_EFFORT_LEVEL on the session's
+                              command, with fast mode disabled. By the
+                              vendor's documents /effort and /fast inside
+                              the session then change nothing
   --probe-timeout <seconds>   the bound on each probe, 1 to 600 (default 60)
   --allow-dirty               open the session although the tree is not clean
                               (the project's own check then runs only when
@@ -198,8 +247,9 @@ Usage: bin/scaffold-launch [--allow-dirty] [--closeout] [--probe-only] [--models
                               write no record, open no session
   --                          everything after it is passed to claude
                               (refused: arguments that resume another
-                              session, set the session id, the model or
-                              print mode, detach the session, move it to
+                              session, set the session id, the model, the
+                              effort level, fast mode or print mode,
+                              detach the session, move it to
                               a worktree, start it without the opening's
                               hooks, or run no session at all: a
                               subcommand, --help, --version. Short options
@@ -262,6 +312,8 @@ done
 
 # ---- arguments ------------------------------------------------------------
 ORDER="$DEFAULT_ORDER"
+EFFORT="$DEFAULT_EFFORT"
+EFFORT_FROM=default  # or option: the record's `effort:` line says which
 PROBE_TIMEOUT=60
 ALLOW_DIRTY=false
 PROBE_ONLY=false
@@ -291,6 +343,9 @@ while [ $# -gt 0 ]; do
     --models)
       [ $# -ge 2 ] || usage_error "--models needs a value"
       ORDER="$2"; shift 2 ;;
+    --effort)
+      [ $# -ge 2 ] || usage_error "--effort needs a value"
+      EFFORT="$2"; EFFORT_FROM=option; shift 2 ;;
     --probe-timeout)
       [ $# -ge 2 ] || usage_error "--probe-timeout needs a value"
       PROBE_TIMEOUT="$2"; shift 2 ;;
@@ -301,6 +356,9 @@ while [ $# -gt 0 ]; do
 done
 [[ "$ORDER" =~ ^[a-z0-9][a-z0-9.-]*(,[a-z0-9][a-z0-9.-]*)*$ ]] \
   || usage_error "--models: '$ORDER' is not a comma-separated list of model names"
+# The five levels of the 2.1.330 help text. A level a model lacks runs as
+# the highest it has at or below it; the record's effort-check then says so.
+case "$EFFORT" in low|medium|high|xhigh|max) ;; *) usage_error "--effort: '$(oneline "$EFFORT")' is not one of low, medium, high, xhigh, max" ;; esac
 if ! [[ "$PROBE_TIMEOUT" =~ ^[0-9]{1,3}$ ]] || [ "$((10#$PROBE_TIMEOUT))" -lt 1 ] || [ "$((10#$PROBE_TIMEOUT))" -gt 600 ]; then
   usage_error "--probe-timeout: '$PROBE_TIMEOUT' is not an integer from 1 to 600"
 fi
@@ -322,6 +380,9 @@ fi
 # directory would be another's), and anything that can start a session
 # with a record and no gate. From the 2.1.319 help text, read again on
 # 2.1.330; a later version's new flags of these kinds join the list.
+# --fast-mode is not in the help text: it is an option the 2.1.330 binary
+# hides, found in its text beside --effort. The other options it hides
+# were not all read.
 # The list is matched on whole arguments wherever they stand, so a value
 # that equals a refused word is refused too; a single dash with more than
 # one character after it (-vh, -rNAME) is refused because it can hide any of
@@ -331,7 +392,7 @@ fi
 # with it: whether the CLI accepts unique prefixes is unread. A refused word
 # that is really another option's value is given as --option=value, which
 # is matched on the option's name alone; a number (-5) is not a cluster.
-REFUSED_LONG=(--resume --continue --fork-session --from-pr --teleport --session-id --model --print --bg --background --desktop --cloud --environment --help --version --worktree --tmux --bare --safe-mode --restricted --setting-sources --settings --init-only)
+REFUSED_LONG=(--resume --continue --fork-session --from-pr --teleport --session-id --model --print --bg --background --desktop --cloud --environment --help --version --worktree --tmux --bare --safe-mode --restricted --setting-sources --settings --init-only --effort --fast-mode)
 # --wrap: the command is the caller's, with its own print mode, model and
 # settings, so the list above is not held against it. What is refused is a
 # command that names a session of its own, since the record would then
@@ -395,6 +456,10 @@ for a in "${PASS[@]}"; do
       usage_error "refused after --: $a (another session's id; the record would describe nothing)" ;;
     --session-id|--model|-p|--print)
       usage_error "refused after --: $a (the launcher sets it)" ;;
+    --effort)
+      usage_error "refused after --: $a (the launcher sets the level: give it before -- as --effort <level>. The session is started with CLAUDE_CODE_EFFORT_LEVEL, which would outrank this flag in silence)" ;;
+    --fast-mode)
+      usage_error "refused after --: $a (the launcher starts every session with fast mode disabled, and its record says so: on a subscription a turn in fast mode bills usage credits)" ;;
     --bg|--background|--desktop|--cloud|--environment)
       usage_error "refused after --: $a (the session would not run under this process)" ;;
     -h|--help|-v|--version)
@@ -1594,7 +1659,14 @@ probe_models() {
     fi
     t0="$(now_us)"
     PREV_BG="${!:-}"; PROBING=true
-    setsid timeout -k 5 "$PROBE_TIMEOUT" "$CLAUDE" -p --safe-mode --model "$m" --output-format json --tools "" --no-session-persistence --session-id "$pid" --permission-prompts none --effort low 'Reply with the single word ok.' < /dev/null > "$out" 2> "$err" &
+    # Without the two effort variables: CLAUDE_CODE_EFFORT_LEVEL in the
+    # caller's environment would outrank the probe's own --effort low. They
+    # are unset in the job's own subshell, which then becomes the command:
+    # the pid is the same one, and the launcher's environment is untouched.
+    (
+      unset CLAUDE_CODE_EFFORT_LEVEL CLAUDE_CODE_SUBAGENT_EFFORT
+      exec setsid timeout -k 5 "$PROBE_TIMEOUT" "$CLAUDE" -p --safe-mode --model "$m" --output-format json --tools "" --no-session-persistence --session-id "$pid" --permission-prompts none --effort low 'Reply with the single word ok.'
+    ) < /dev/null > "$out" 2> "$err" &
     PROBE_PID=$!
     wait "$PROBE_PID"; rc=$?
     PROBE_PID=""; PROBING=false
@@ -1733,6 +1805,10 @@ write_record_and_pointer() {
   text+="letters-commit: ${LETTERS_COMMIT:--}"$'\n'
   text+="opening-file: $opening_sha"$'\n'
   text+="order: $ORDER"$'\n'
+  # what the session is about to be started with (run_session); the level
+  # that ran is appended after it, from its transcripts
+  text+="effort: $EFFORT $EFFORT_FROM CLAUDE_CODE_EFFORT_LEVEL"$'\n'
+  text+="fast-mode: disabled CLAUDE_CODE_DISABLE_FAST_MODE=1"$'\n'
   for line in "${PROBE_RECORD[@]}"; do text+="$line"$'\n'; done
   text+="launched: $LAUNCH_MODEL"$'\n'
   text+="session: $UUID"$'\n'
@@ -1780,15 +1856,27 @@ write_record_and_pointer() {
 
 # ---- the session, in the foreground, not exec -----------------------------
 SESSION_EXIT=0
+# The level and fast mode are set on the session's command alone: in a
+# subshell, which then becomes the session (exec), so the launcher's own
+# environment never holds them and no other command it starts carries
+# them. CLAUDE_CODE_SUBAGENT_EFFORT is removed there, so nothing the
+# caller's environment carries sets a second level for the subagents.
+# Not through env(1): it reads a command path that holds an equals sign
+# as an assignment.
 run_session() {
-  if $CLOSEOUT; then
-    # A fork: the old conversation under the id chosen here. Read on Claude
-    # Code 2.1.330 in print mode (scaffolding 066): the three flags are
-    # accepted together and the gate is given the new id.
-    "$CLAUDE" --model "$LAUNCH_MODEL" --resume "$CLOSEOUT_OF" --fork-session --session-id "$UUID" "${PASS[@]}"
-  else
-    "$CLAUDE" --model "$LAUNCH_MODEL" --session-id "$UUID" "${PASS[@]}"
-  fi
+  (
+    unset CLAUDE_CODE_SUBAGENT_EFFORT
+    export CLAUDE_CODE_EFFORT_LEVEL="$EFFORT"
+    export CLAUDE_CODE_DISABLE_FAST_MODE=1
+    if $CLOSEOUT; then
+      # A fork: the old conversation under the id chosen here. Read on
+      # Claude Code 2.1.330 in print mode (scaffolding 066): the three flags
+      # are accepted together and the gate is given the new id.
+      exec "$CLAUDE" --model "$LAUNCH_MODEL" --resume "$CLOSEOUT_OF" --fork-session --session-id "$UUID" "${PASS[@]}"
+    else
+      exec "$CLAUDE" --model "$LAUNCH_MODEL" --session-id "$UUID" "${PASS[@]}"
+    fi
+  )
   SESSION_EXIT=$?
 }
 
@@ -1804,30 +1892,50 @@ append() {
 # Each transcript line is parsed alone, so one unparsable line is counted
 # and the rest are still read. The parse result is wrapped in an array, so a
 # literal null or false line is a JSON value, not a failure.
-# M: an assistant line with a model. W: one without. N: not JSON, or a JSON
+# A: an assistant line, and after the tag four fields, each ended by a tab
+# or the line's end: its model (message.model), its effort and its
+# perTurnEffort (both at the line's top level) and its speed
+# (message.usage.speed). A field is empty when the line has no such value,
+# or one that is not a string, or a blank one. N: not JSON, or a JSON
 # value that is not an object, with its length. O: any other object.
+# The three fields beside the model are not in the vendor's documents: a
+# version may drop them, and a line without one is counted as without it.
 # What is carried out of jq is cut at 200 characters first and cleaned by
 # code point, not by a regex: a long run of control characters (a
 # zero-filled tail) must not cost more than its length. The set replaced:
-# C0, DEL, C1, and the bidirectional controls.
+# C0, DEL, C1, the bidirectional controls, and from release 1.24.0 the
+# line and paragraph separators (U+2028, U+2029), which some readers
+# split a text at. A cleaned value holds no tab, so the fields are split
+# at every tab.
 TRANSCRIPT_JQ='
 def bad: . < 32 or . == 127 or (. >= 128 and . <= 159) or . == 1564
-  or . == 8206 or . == 8207 or (. >= 8234 and . <= 8238) or (. >= 8294 and . <= 8297);
+  or . == 8206 or . == 8207 or (. >= 8232 and . <= 8238) or (. >= 8294 and . <= 8297);
 def clean: explode | map(if bad then 32 else . end) | implode;
+def fld: if type != "string" then ""
+  else . as $raw | ($raw[0:200] | clean) as $c
+    | if ($c | test("^ *$")) then ""
+      elif ($raw | length) > 200 then $c + " [cut at 200 characters]"
+      elif $c != $raw then $c + " [control characters replaced]"
+      else $c end
+  end;
 . as $l
 | first((try ($l | fromjson | [.]) catch null), null) as $p
 | if $p == null or ($p[0] | type) != "object"
   then "N\t" + ($l | length | tostring) + "\t" + ($l[0:200] | clean)
   elif $p[0].type == "assistant" then
-    (if ($p[0].message | type) == "object" and ($p[0].message.model | type) == "string"
-     then $p[0].message.model else "" end) as $raw
-    | ($raw[0:200] | clean) as $m
-    | if ($m | test("^ *$")) then "W\t"
-      elif ($raw | length) > 200 then "M\t" + $m + " [cut at 200 characters]"
-      elif $m != $raw then "M\t" + $m + " [control characters replaced]"
-      else "M\t" + $m end
+    $p[0] as $o
+    | (if ($o.message | type) == "object" then $o.message else {} end) as $m
+    | (if ($m.usage | type) == "object" then $m.usage else {} end) as $u
+    | "A\t" + ($m.model | fld) + "\t" + ($o.effort | fld) + "\t" + ($o.perTurnEffort | fld) + "\t" + ($u.speed | fld)
   else "O\t" end'
 SUB_BOUND=200
+# bump <counts> <order> <key>: one more of <key> in the associative array
+# named <counts>; the array named <order> keeps the keys as first met.
+bump() {
+  local -n _counts="$1" _order="$2"
+  if [ -z "${_counts[$3]+x}" ]; then _order+=("$3"); _counts[$3]=0; fi
+  _counts[$3]=$(( ${_counts[$3]} + 1 ))
+}
 after_session() {
   local slug path stamp tagged tag rest len model read_failed=0 n_without=0 n_notjson=0 i line
   local -a order=() notjson=() printed=()
@@ -1835,6 +1943,12 @@ after_session() {
   local subdir f n_read=0 n_unread=0 n_over=0 s_without=0 s_notjson=0 n_seen=0
   local -a s_order=() files=()
   local -A s_count=()
+  # the level and the speed: the main session's (e_, t_ for a line whose
+  # perTurnEffort is another level, sp_) and the subagents' (se_)
+  local eff turn spd key mf ef tf n_asst=0 e_with=0 e_without=0 sp_without=0 se_without=0
+  local differs=false why_unread="" check="" turns=""
+  local -a e_order=() t_order=() sp_order=() se_order=()
+  local -A e_count=() t_count=() t_show=() sp_count=() se_count=() se_show=()
   trap '' PIPE
   # A record that cannot be ended would pass a resume of this session.
   if ! printf '%s\n' "ended: $(now_stamp)" >> "$REC"; then
@@ -1851,22 +1965,55 @@ after_session() {
     stamp="$(now_stamp)"
     append "transcript: (no transcript at $path, read at $stamp)"
     printed+=("ran:      no transcript at $path (read at $stamp)")
+    why_unread="no transcript"
   elif [ ! -f "$path" ]; then
     # a directory, a pipe, a dangling link: present, and not read. A read of
     # a pipe would wait for a writer that never comes.
     append "transcript: $path"
     append "ran: transcript could not be read (not a regular file)"
     printed+=("ran:      transcript could not be read (not a regular file)")
+    why_unread="the transcript is not a regular file"
   else
     append "transcript: $path"
+    if $CLOSEOUT; then
+      # A fork's transcript repeats the conversation it resumed: every
+      # count below, and the check, hold the closed-out session's turns too.
+      append "ran-closeout: the transcript repeats the conversation of $CLOSEOUT_OF; the ran lines count its turns too"
+      printed+=("closeout: the transcript repeats the conversation of $CLOSEOUT_OF; the counts below include its turns")
+    fi
     tagged="$(jq -R -r "$TRANSCRIPT_JQ" "$path" 2> "$SCRATCH/transcript.err")" || read_failed=$?
     while IFS= read -r line; do
       [ -n "$line" ] || continue
       tag="${line%%$'\t'*}"; rest="${line#*$'\t'}"
       case "$tag" in
-        M) if [ -z "${count[$rest]+x}" ]; then order+=("$rest"); count[$rest]=0; fi
-           count[$rest]=$(( ${count[$rest]} + 1 )) ;;
-        W) n_without=$((n_without + 1)) ;;
+        A) split_tab "$line"
+           model="${FIELDS[1]:-}"; eff="${FIELDS[2]:-}"; turn="${FIELDS[3]:-}"; spd="${FIELDS[4]:-}"
+           n_asst=$((n_asst + 1))
+           if [ -n "$model" ]; then bump count order "$model"; else n_without=$((n_without + 1)); fi
+           # On a line that holds more than one of these values a space
+           # inside a value is written "_" (and "-" stands for none), so
+           # the fields never shift: mf, ef, tf.
+           mf="${model// /_}"; ef="${eff// /_}"; tf="${turn// /_}"
+           if [ -n "$eff" ]; then
+             e_with=$((e_with + 1)); bump e_count e_order "${mf:--} $ef"
+             [ "$eff" = "$EFFORT" ] || differs=true
+           else
+             e_without=$((e_without + 1))
+           fi
+           # The per-turn level. The client's own text takes it before the
+           # line's effort as the level sent (read in the binary, not by a
+           # run), so one that is not the level asked is a difference. It
+           # is counted on a line of its own where it is another level
+           # than its line's effort or, on a line with no effort, another
+           # level than the one asked.
+           if [ -n "$turn" ]; then
+             [ "$turn" = "$EFFORT" ] || differs=true
+             if { [ -n "$eff" ] && [ "$turn" != "$eff" ]; } || { [ -z "$eff" ] && [ "$turn" != "$EFFORT" ]; }; then
+               key="${mf:--} ${ef:--} $tf"; bump t_count t_order "$key"
+               t_show[$key]="${mf:--} ${ef:--}, per-turn $tf"
+             fi
+           fi
+           if [ -n "$spd" ]; then bump sp_count sp_order "${spd// /_}"; else sp_without=$((sp_without + 1)); fi ;;
         N) n_notjson=$((n_notjson + 1))
            len="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
            [ "$len" -le 200 ] || rest="$rest [cut at 200 characters of $len]"
@@ -1896,6 +2043,36 @@ after_session() {
       append "ran: transcript could not be read (jq exit $read_failed)"
       printed+=("ran:      transcript could not be read (jq exit $read_failed): $(oneline "$(cat "$SCRATCH/transcript.err")")")
     fi
+    # The level each assistant line names, one line for each pair of model
+    # and level ("-" for a line with no model); the lines that name none,
+    # counted apart; a perTurnEffort that is another level than its line's
+    # effort, on a line of its own; then the speed, the same way.
+    for key in "${e_order[@]}"; do
+      append "ran-effort: $key ${e_count[$key]}"
+      printed+=("effort:   $key x ${e_count[$key]}")
+    done
+    if [ "$e_without" -gt 0 ]; then
+      append "ran-effort: $e_without without effort"
+      printed+=("effort:   $e_without assistant lines without an effort field")
+    fi
+    for key in "${t_order[@]}"; do
+      append "ran-effort-turn: $key ${t_count[$key]}"
+      printed+=("effort:   ${t_show[$key]} x ${t_count[$key]}")
+    done
+    for key in "${sp_order[@]}"; do
+      append "ran-speed: $key ${sp_count[$key]}"
+      printed+=("speed:    $key x ${sp_count[$key]}")
+    done
+    if [ "$sp_without" -gt 0 ]; then
+      append "ran-speed: $sp_without without speed"
+      printed+=("speed:    $sp_without assistant lines without a speed field")
+    fi
+    # What the check cannot rest on. A transcript that names no level is
+    # not read: it is never passed as the level asked.
+    if [ "$read_failed" -ne 0 ]; then why_unread="the transcript could not be read (jq exit $read_failed)"
+    elif [ "$n_asst" -eq 0 ]; then why_unread="no assistant line in the transcript"
+    elif [ "$e_with" -eq 0 ]; then why_unread="none of the $n_asst assistant lines carries an effort field"
+    fi
   fi
   # The subagents' transcripts, counted apart: at most the first 200 in
   # sorted order; a file that is not regular (a link is not followed) or
@@ -1919,9 +2096,16 @@ after_session() {
         [ -n "$line" ] || continue
         tag="${line%%$'\t'*}"; rest="${line#*$'\t'}"
         case "$tag" in
-          M) if [ -z "${s_count[$rest]+x}" ]; then s_order+=("$rest"); s_count[$rest]=0; fi
-             s_count[$rest]=$(( ${s_count[$rest]} + 1 )) ;;
-          W) s_without=$((s_without + 1)) ;;
+          A) split_tab "$line"
+             model="${FIELDS[1]:-}"; eff="${FIELDS[2]:-}"
+             if [ -n "$model" ]; then bump s_count s_order "$model"; else s_without=$((s_without + 1)); fi
+             mf="${model// /_}"; ef="${eff// /_}"
+             if [ -n "$eff" ]; then
+               key="${mf:--} $ef"; bump se_count se_order "$key"
+               se_show[$key]="${mf:--} effort $ef"
+             else
+               se_without=$((se_without + 1))
+             fi ;;
           N) s_notjson=$((s_notjson + 1)) ;;
         esac
       done <<< "$tagged"
@@ -1934,9 +2118,36 @@ after_session() {
       append "ran-subagents: $s_without without model | $s_notjson not json"
       printed+=("subagents: $s_without assistant lines without a model field, $s_notjson lines that did not parse")
     fi
+    # the subagents' levels, counted apart from the session's and never
+    # part of the check
+    for key in "${se_order[@]}"; do
+      append "ran-subagents-effort: $key ${se_count[$key]}"
+      printed+=("subagents: ${se_show[$key]} x ${se_count[$key]}")
+    done
+    if [ "$se_without" -gt 0 ]; then
+      append "ran-subagents-effort: $se_without without effort"
+      printed+=("subagents: $se_without assistant lines without an effort field")
+    fi
     append "ran-subagent-files: $n_read read, $n_unread could not be read, $n_over over the $SUB_BOUND-file bound"
     printed+=("subagents: $n_read files read, $n_unread could not be read, $n_over over the $SUB_BOUND-file bound")
   fi
+  # The check: the level asked against the levels the main session's own
+  # transcript names. Same only when at least one line names a level on
+  # its `effort` field, and every level named, on `effort` or on
+  # `perTurnEffort`, is the level asked. It changes no exit (the spec's
+  # decision 8).
+  if [ -n "$why_unread" ]; then
+    check="effort-check: not read: $why_unread"
+  elif $differs; then
+    for key in "${e_order[@]}"; do check+="${check:+, }$key ${e_count[$key]}"; done
+    check="effort-check: differs: asked $EFFORT; ran $check"
+    for key in "${t_order[@]}"; do turns+="${turns:+, }$key ${t_count[$key]}"; done
+    [ -z "$turns" ] || check+="; per-turn $turns"
+  else
+    check="effort-check: same"
+  fi
+  append "$check"
+  printed+=("$check")
   append "ran-source: the session's own transcripts; a claim by the session, not an observation"
   echo "session:  exit $SESSION_EXIT"
   for i in "${printed[@]}"; do printf '%s\n' "$i"; done

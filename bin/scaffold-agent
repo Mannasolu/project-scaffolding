@@ -4,6 +4,7 @@
 # calls a vendor's agent directly.
 #
 # Usage: bin/scaffold-agent [--providers <p1,p2,...>] [--mode read|write]
+#                           [--effort <level>]
 #                           [--timeout <seconds>] [--probe-timeout <seconds>]
 #                           [--probe-only] [--transcript <file>] [--wrap]
 #                           --prompt-file <file>
@@ -15,6 +16,10 @@
 #   --mode write     the agent may also edit files in the current directory,
 #                    but never under .claude/, .githooks/, .github/ or .git/
 #                    (see "The deny" below). Only claude runs in write mode.
+#   --effort         the effort level a claude entry's run is started at:
+#                    low, medium, high, xhigh or max (default: DEFAULT_EFFORT
+#                    below, the launcher's own constant). See "The effort
+#                    level" below.
 #   --timeout        the bound on the prompt's run, 1 to 86400 (default 3600)
 #   --probe-timeout  the bound on each probe, 1 to 600 (default 60)
 #   --probe-only     probe and print the verdicts; run no prompt
@@ -93,6 +98,33 @@
 # first and the prompt from standard input. NOT READ:
 # a wrapped call that a model answered, and any of it under a managed
 # registration; no machine carries one yet.
+#
+# The effort level (the upstream spec scaffold-launch-effort.md, decision
+# 7). A cold review runs at the level of the work it reads. A claude
+# entry's RUN is started with CLAUDE_CODE_EFFORT_LEVEL set to the level and
+# CLAUDE_CODE_DISABLE_FAST_MODE=1, and with CLAUDE_CODE_SUBAGENT_EFFORT
+# removed. What the caller's environment carries of the three is replaced,
+# so a run started from a terminal and one started from a session's shell
+# run alike. The work's own level is not read from anywhere: where its
+# session was launched with another level, give the same one here with
+# --effort. A claude PROBE is started without the two effort variables: it
+# answers one word, and every probe runs alike. Through the launcher's
+# --wrap the environment passes to the command unchanged. Standard error
+# names the level asked before the run (`effort:`, `fast-mode:`) and one
+# `effort-check:` line after a run that ended well (a run that failed or
+# was refused prints none). THE LEVEL THAT RAN IS READ ONLY FROM A
+# TRANSCRIPT (--transcript), on the `effort` and `perTurnEffort` fields of
+# its assistant objects, by the launcher's own rule: same only when at
+# least one object names a level on `effort` and every level named, on
+# either field, is the level asked. The real streams read for this
+# (eight, of Claude Code 2.1.314 and 2.1.316) carry a speed on each
+# assistant object and neither field: the check then says `not read`,
+# never `same`. NOT READ: whether a stream of 2.1.330 carries either.
+# codex and gemini are given no level: the variables are Claude Code's,
+# and their environment is the caller's. NOT COVERED, as in the
+# launcher: CLAUDE_CODE_DISABLE_THINKING,
+# CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING and MAX_THINKING_TOKENS reach a
+# run from the caller's environment; what each does is unread.
 #
 # Providers. Each is a pair of functions, probe_<name> and run_<name>:
 #   claude   flags read from `claude --help` on 2.1.330. It runs with
@@ -196,6 +228,12 @@ set -u
 
 DEFAULT_ORDER="claude:opus,claude:fable,codex,gemini"
 ORDER="${SCAFFOLD_AGENT_PROVIDERS:-$DEFAULT_ORDER}"
+# The level of a claude entry's run: the constant bin/scaffold-launch holds
+# for a session (the upstream suite reads that the two are equal). A change
+# there changes it here in the same commit.
+DEFAULT_EFFORT=xhigh
+EFFORT="$DEFAULT_EFFORT"
+EFFORT_FROM=default  # or option
 MODE=read
 TIMEOUT=3600
 PROBE_TIMEOUT=60
@@ -215,12 +253,13 @@ WRAP_MAX=28800
 WRAP_FORCED=false
 WRAPPED=false    # true once claude calls go through the launcher
 
-usage_error() { echo "scaffold-agent: $1" >&2; echo "Usage: bin/scaffold-agent [--providers <p1,p2,...>] [--mode read|write] [--timeout <s>] [--probe-timeout <s>] [--probe-only] [--transcript <file>] [--wrap] --prompt-file <file>" >&2; exit 64; }
+usage_error() { echo "scaffold-agent: $1" >&2; echo "Usage: bin/scaffold-agent [--providers <p1,p2,...>] [--mode read|write] [--effort <level>] [--timeout <s>] [--probe-timeout <s>] [--probe-only] [--transcript <file>] [--wrap] --prompt-file <file>" >&2; exit 64; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --providers) [ $# -ge 2 ] || usage_error "--providers needs a value"; ORDER="$2"; shift 2 ;;
     --mode) [ $# -ge 2 ] || usage_error "--mode needs a value"; MODE="$2"; shift 2 ;;
+    --effort) [ $# -ge 2 ] || usage_error "--effort needs a value"; EFFORT="$2"; EFFORT_FROM=option; shift 2 ;;
     --timeout) [ $# -ge 2 ] || usage_error "--timeout needs a value"; TIMEOUT="$2"; shift 2 ;;
     --probe-timeout) [ $# -ge 2 ] || usage_error "--probe-timeout needs a value"; PROBE_TIMEOUT="$2"; shift 2 ;;
     --probe-only) PROBE_ONLY=true; shift ;;
@@ -231,6 +270,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 case "$MODE" in read|write) ;; *) usage_error "--mode: '$MODE' is neither read nor write" ;; esac
+case "$EFFORT" in low|medium|high|xhigh|max) ;; *) usage_error "--effort: '$(printf '%s' "$EFFORT" | tr -c '[:print:]' ' ' | cut -c1-60)' is not one of low, medium, high, xhigh, max" ;; esac
 int_in() {  # <value> <max> <name>
   if ! [[ "$1" =~ ^[0-9]{1,5}$ ]] || [ "$((10#$1))" -lt 1 ] || [ "$((10#$1))" -gt "$2" ]; then
     usage_error "$3: '$1' is not an integer from 1 to $2"
@@ -368,9 +408,30 @@ trap 'on_signal 15' TERM
 trap 'on_signal 2' INT
 trap 'on_signal 1' HUP
 STDIN_FILE=/dev/null   # what a bounded command reads; a wrapped claude's prompt
+# CALL_LEVEL: what the next bounded command's environment is given (see
+# "The effort level"). It is set in the job's own subshell, which then
+# becomes the command (exec): this script's environment is never changed,
+# and the pid is the one timeout runs under.
+#   ""       the caller's environment as it is: codex, gemini
+#   probe    a claude probe: the two effort variables removed
+#   <level>  a claude run: CLAUDE_CODE_EFFORT_LEVEL set to it and
+#            CLAUDE_CODE_DISABLE_FAST_MODE=1; CLAUDE_CODE_SUBAGENT_EFFORT
+#            removed
+# Not through env(1): it reads a command path that holds an equals sign as
+# an assignment.
+CALL_LEVEL=""
 bounded() {
   local s="$1" rc; shift
-  timeout -k 10 "$s" "$@" < "$STDIN_FILE" 4>&- &
+  (
+    case "$CALL_LEVEL" in
+      "") ;;
+      probe) unset CLAUDE_CODE_EFFORT_LEVEL CLAUDE_CODE_SUBAGENT_EFFORT ;;
+      *) unset CLAUDE_CODE_SUBAGENT_EFFORT
+         export CLAUDE_CODE_EFFORT_LEVEL="$CALL_LEVEL"
+         export CLAUDE_CODE_DISABLE_FAST_MODE=1 ;;
+    esac
+    exec timeout -k 10 "$s" "$@"
+  ) < "$STDIN_FILE" 4>&- &
   CHILD=$!
   wait "$CHILD"; rc=$?
   CHILD=""
@@ -440,7 +501,9 @@ probe_claude_once() {
   local exe="$1" model="$2" out="$SCRATCH/probe.out" err="$SCRATCH/probe.err" rc
   local -a a=(-p --setting-sources user --strict-mcp-config --disable-slash-commands --output-format json --tools "" --no-session-persistence --permission-prompts none)
   [ -n "$model" ] && a+=(--model "$model")
+  CALL_LEVEL=probe
   claude_call "$PROBE_TIMEOUT" "$PROBE_PROMPT" "$exe" "${a[@]}" > "$out" 2> "$err"; rc=$?
+  CALL_LEVEL=""
   # Wrapped, the launcher's own lines say whether claude was asked at all.
   # Not started: the launcher stopped first (a managed directory that
   # differs, a refused variable, no repository, or a stall that the bound
@@ -536,7 +599,9 @@ run_claude() {
   # object a line. It goes to the file; the final message is read from the
   # last object of type "result" and printed alone. A line that is not JSON
   # stays in the file and is skipped by the read.
+  CALL_LEVEL="$EFFORT"
   claude_call "$TIMEOUT" "$PROMPT" "$exe" "${a[@]}" > "$out"; rc=$?
+  CALL_LEVEL=""
   # Wrapped: a launcher that did not start the command, or did not end with
   # its exit, refused the run on this machine (the cold review's finding 8)
   # Wrapped, not started: the launcher refused the run, and nothing ran
@@ -627,6 +692,55 @@ run_gemini() {
   bounded "$TIMEOUT" "$exe" "${a[@]}" "--prompt=$PROMPT"
 }
 
+# ---- the level that ran (see "The effort level") ------------------------
+# From the transcript's assistant objects: each pair of model and effort
+# with its count, the objects that carry no effort counted apart, a
+# perTurnEffort that is another level (than its object's effort, or than
+# the level asked where the object has no effort) on a line of its own,
+# the speeds, then the check. A value is cut at 60 characters and every
+# character outside a small set is written as "_", with no marker. Same
+# only when at least one object names a level on `effort` and every level
+# named, on either field, is the level asked; a transcript that names none
+# on `effort` is not read.
+EFFORT_JQ='
+def safe: if type == "string" and (test("^ *$") | not)
+  then .[0:60] | gsub("[^A-Za-z0-9._<>:+-]"; "_") else null end;
+[inputs | fromjson? | select(type == "object" and .type == "assistant")
+ | {m: ((try (.message.model | safe) catch null) // "-"),
+    e: (try (.effort | safe) catch null),
+    t: (try (.perTurnEffort | safe) catch null),
+    s: (try (.message.usage.speed | safe) catch null)}] as $a
+| ($a | length) as $n
+| ($a | map(select(.e != null))) as $e
+| ($e | group_by([.m, .e]) | map("\(.[0].m) \(.[0].e) \(length)")) as $pairs
+| ($a | map(select(.t != null and ((.e != null and .t != .e) or (.e == null and .t != $asked))))
+   | group_by([.m, .e, .t]) | map("\(.[0].m) \(.[0].e // "-") \(.[0].t) \(length)")) as $turns
+| ($a | map(select(.s == null)) | length) as $nospeed
+| ($pairs[] | "ran-effort: " + .),
+  (if ($n - ($e | length)) > 0 then "ran-effort: \($n - ($e | length)) without effort" else empty end),
+  ($turns[] | "ran-effort-turn: " + .),
+  ($a | map(select(.s != null)) | group_by(.s) | map("ran-speed: \(.[0].s) \(length)") | .[]),
+  (if $nospeed > 0 then "ran-speed: \($nospeed) without speed" else empty end),
+  (if $n == 0 then "effort-check: not read: no assistant line in the transcript"
+   elif ($e | length) == 0 then "effort-check: not read: none of the \($n) assistant lines of the stream carries an effort field"
+   elif ($e | all(.e == $asked)) and ($a | all(.t == null or .t == $asked)) then "effort-check: same"
+   else "effort-check: differs: asked \($asked); ran " + ($pairs | join(", "))
+        + (if ($turns | length) > 0 then "; per-turn " + ($turns | join(", ")) else "" end) end)'
+# effort_lines: after a claude run that ended well, on standard error. It
+# changes no exit: a difference is loud, and that is all.
+effort_lines() {
+  local lines
+  if [ -z "$TRANSCRIPT" ]; then
+    echo "agent:    effort-check: not read: the run kept no transcript (--transcript keeps one)" >&2
+    return 0
+  fi
+  if ! lines="$(jq -Rn -r --arg asked "$EFFORT" "$EFFORT_JQ" "$TRANSCRIPT" 2> /dev/null)" || [ -z "$lines" ]; then
+    echo "agent:    effort-check: not read: the transcript could not be read for it" >&2
+    return 0
+  fi
+  printf '%s\n' "$lines" | sed 's/^/agent:    /' >&2
+}
+
 # ---- the walk ---------------------------------------------------------
 CHOSEN=""; CHOSEN_EXE=""; CHOSEN_MODEL=""
 for e in "${ENTRIES[@]}"; do
@@ -669,6 +783,14 @@ fi
 if $PROBE_ONLY; then exit 0; fi
 
 echo "agent:    running the prompt on $CHOSEN, mode $MODE, bound ${TIMEOUT}s" >&2
+# The level asked, before the run: the same two lines the launcher writes
+# into a session's record.
+if [ "${CHOSEN%%:*}" = claude ]; then
+  echo "agent:    effort: $EFFORT $EFFORT_FROM CLAUDE_CODE_EFFORT_LEVEL" >&2
+  echo "agent:    fast-mode: disabled CLAUDE_CODE_DISABLE_FAST_MODE=1" >&2
+else
+  echo "agent:    effort: not set (${CHOSEN%%:*} takes no level from this script)" >&2
+fi
 if [ -n "$TRANSCRIPT" ] && [ "${CHOSEN%%:*}" != claude ]; then
   echo "agent:    ${CHOSEN%%:*} writes no transcript; '$TRANSCRIPT' stays empty" >&2
 fi
@@ -679,6 +801,7 @@ if $RUN_REFUSED; then
   exit 76
 fi
 if [ "$rc" -eq 0 ]; then
+  [ "${CHOSEN%%:*}" != claude ] || effort_lines
   echo "agent:    $CHOSEN -- done" >&2
   exit 0
 fi

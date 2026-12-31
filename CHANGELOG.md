@@ -6,6 +6,108 @@ Versions are stamped in `VERSION`. Downstream projects check with
 Each entry names the rule **and the cost that produced it**. A rule without its
 cost gets deleted later by someone who doesn't know why it's there.
 
+## 1.24.0
+
+**Upgrade note:** `/exit` every open session in the repo first, then
+`bin/scaffold-update` in your own terminal, commit, then launch. Synced
+files changed: `bin/scaffold-launch`, `bin/scaffold-agent`. No hook and
+no document of the method changed, so no Instructions field wants a
+re-paste for this release. A session opened before the sync keeps the
+level it was opened with. After the sync a level given as a variable on
+the launch command no longer reaches the session: give it as
+`bin/scaffold-launch --effort <level>`. A launch record written before
+this release is read as before; whatever reads records meets the new
+lines listed below.
+
+**Every session runs at one effort level, and its record says what
+ran.** Ruled by the operator: diligence outranks speed. Designed in
+scaffolding 073, built in 074 (`docs/specs/scaffold-launch-effort.md`).
+
+- **`bin/scaffold-launch` starts every session at `xhigh`,** in every
+  repo and for every kind of session, a closeout included.
+  `--effort <level>` gives another level for one launch: `low`,
+  `medium`, `high`, `xhigh` or `max`. The level is set by
+  `CLAUDE_CODE_EFFORT_LEVEL` for the session's command alone. Read by
+  runs on Claude Code 2.1.330: the variable outranks a `--effort` flag,
+  and it reaches a subagent on another model, which the flag does not.
+  So `--effort` after `--` is refused, with the launcher's own option
+  named. By the vendor's documents the variable also overrides
+  `/effort` inside the session; that is not yet read by a run.
+  `CLAUDE_CODE_SUBAGENT_EFFORT` is removed from the session's
+  environment, so nothing the terminal holds sets a second level.
+- **Fast mode is disabled in every launched session,** by
+  `CLAUDE_CODE_DISABLE_FAST_MODE=1`: on a subscription fast mode bills
+  usage credits. `--fast-mode` after `--` is refused; it is an option
+  the 2.1.330 binary hides from its help text. The variable's effect
+  is read in the binary's text and not yet by a run; the record's
+  `fast-mode:` line says what was set, and its `ran-speed:` lines what
+  speed each line ran at.
+- **A probe is started without the two effort variables,** so a level
+  in the terminal's environment does not outrank the probe's own
+  `--effort low`.
+- **The launch record gains lines.** Before the session, after
+  `order:`:
+
+      effort: <level> <default|option> CLAUDE_CODE_EFFORT_LEVEL
+      fast-mode: disabled CLAUDE_CODE_DISABLE_FAST_MODE=1
+
+  After it, from the session's own transcripts:
+
+      ran-effort: <model> <level> <count>        (one line for each pair; the model is - where a line has none)
+      ran-effort: <count> without effort          (lines that name no level)
+      ran-effort-turn: <model> <level or -> <per-turn level> <count>
+      ran-speed: <speed> <count>
+      ran-speed: <count> without speed
+      ran-subagents-effort: <model> <level> <count>
+      ran-subagents-effort: <count> without effort
+      ran-closeout: the transcript repeats the conversation of <id>; the ran lines count its turns too   (a closeout only)
+      effort-check: same | differs: asked <level>; ran <pairs>[; per-turn <pairs>] | not read: <why>
+
+  The `ran:` lines keep their form, and `ran-source:` is still the last
+  line. `ran-effort-turn:` counts a line whose `perTurnEffort` is
+  another level than its `effort`, or, where the line has no `effort`,
+  another level than the one asked. `effort-check:` is printed in the
+  terminal too. It reads the main session only: `same` when at least
+  one line names a level on `effort` and every level named, on either
+  field, is the level asked; `not read` when the transcript is absent,
+  unreadable or names none on `effort`, never `same`. A value is cleaned and
+  cut as a model's name is; on these lines a space inside a value is
+  written `_`, so the fields never shift.
+- **The transcript read replaces two more code points,** U+2028 and
+  U+2029, the line and paragraph separators, in every value it carries
+  into the record: some readers split a text at them.
+- **A difference is loud and changes no exit.** A model that lacks a
+  level runs the highest it has at or below it, so on a fallback model
+  a `differs` line can be correct.
+- **`bin/scaffold-agent` runs a claude entry at the same level,** by the
+  same two variables, whatever the caller's environment holds, and takes
+  `--effort <level>` too: a cold review runs at the level of the work it
+  reads. Its probe is started without the two effort variables.
+  Standard error names the level asked and, after a run that ended
+  well, one `effort-check:` line. The level that ran is read only from
+  a `--transcript`, and the real streams read for this carry a speed
+  and no level, so today that check says `not read`.
+
+**What this accepts.** Each turn is slower and spends more of the plan's
+usage than at the vendor's default, so exit 75 (no model available) can
+come sooner in a heavy week. `max` is not the default: the vendor's own
+page says to test it before adopting it broadly, and no such test has
+been made. The level that ran is the session's own claim: it is read
+from transcript fields the vendor does not document, and a version that
+drops them gives `effort-check: not read`. A closeout of a session that
+ran at another level reads `differs`, for the old turns its transcript
+repeats. **Not covered:** other options and variables that, by their
+names, set how much a session thinks. `--thinking` and
+`--max-thinking-tokens` pass after `--`, and
+`CLAUDE_CODE_DISABLE_THINKING`, `CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING`
+and `MAX_THINKING_TOKENS` reach a session from the terminal's
+environment. What each does is unread, and no record line names them.
+
+*Cost: every session in every repo ran at a level nobody had chosen,
+`medium` on the current model by its own transcripts, and no record
+said so; the sessions that built and reviewed the method's own security
+code were among them.*
+
 ## 1.23.0
 
 **Upgrade note:** `/exit` every open session in the repo first, then
